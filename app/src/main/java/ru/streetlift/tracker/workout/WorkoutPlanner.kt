@@ -3,7 +3,7 @@ package ru.streetlift.tracker.workout
 import ru.streetlift.tracker.data.db.ExerciseEntity
 import ru.streetlift.tracker.data.db.SessionEntity
 import ru.streetlift.tracker.data.db.SetLogEntity
-import ru.streetlift.tracker.domain.RestRecommendation
+import ru.streetlift.tracker.domain.rirForSet
 import ru.streetlift.tracker.domain.RestRecommender
 import ru.streetlift.tracker.domain.SessionPlan
 import kotlin.math.max
@@ -71,8 +71,17 @@ data class PlanResult(
     /** Текущая сторона у одностороннего упражнения («L»/«R»). */
     val side: String? = null,
 ) {
-    fun recommend(b: ExerciseBlock): RestRecommendation =
-        RestRecommender.recommend(b.exercise.type, alternating, b.plan.isDeload)
+    /** Реальный переход из текущего подхода, включая смену стороны. */
+    fun restAfterCurrent(): Int? {
+        if (current?.unilateral == true && current.logs.size % 2 == 0) return 30
+        return (rows.getOrNull(currentRow + 1) as? StepRow.Rest)?.seconds
+    }
+
+    fun previousRest(): Int? {
+        if (resting || current == null) return null
+        if (current.unilateral && current.logs.size % 2 == 1) return 30
+        return (rows.getOrNull(currentRow - 1) as? StepRow.Rest)?.seconds
+    }
 
     /** «Отжимания в горизонте · подход 3 из 4». */
     val exerciseLine: String
@@ -97,7 +106,7 @@ object WorkoutPlanner {
         val blocks = exercises.map { ex ->
             val plan = plans.getValue(ex.id)
             val exLogs = logs.filter { it.exerciseId == ex.id }.sortedBy { it.loggedAt }
-            val floor = if (plan.isDeload || plan.isCalibration) 1 else max(1, ex.minSets - 1)
+            val floor = if (plan.isDeload || plan.isCalibration || plan.peakPhase != ru.streetlift.tracker.domain.PeakPhase.NONE) 1 else max(1, ex.minSets - 1)
             val first = firstSides[ex.id]
             val started = if (first != null) (exLogs.size + 1) / 2 else exLogs.size
             val minCount = max(floor, started)
@@ -133,7 +142,8 @@ object WorkoutPlanner {
             val b = byId.getValue(id)
             if (i > 0) {
                 val prev = byId.getValue(order[i - 1].first)
-                rows += StepRow.Rest(RestRecommender.recommend(prev.exercise.type, alternating, prev.plan.isDeload).seconds)
+                val paired = alternating && prev.exercise.id != id && prev in main && b in main
+                rows += StepRow.Rest(restBetween(prev.exercise, b.exercise, prev.plan, paired))
             }
             if (current != null && id == current.exercise.id && n == setNumber) {
                 currentRow = if (isResting && rows.lastOrNull() is StepRow.Rest) rows.size - 1 else rows.size
@@ -148,7 +158,7 @@ object WorkoutPlanner {
         val defaults = Draft(
             weight = pf?.weight ?: prevLog?.weightKg ?: current?.plan?.weightKg ?: 0f,
             reps = pf?.reps ?: prevLog?.reps ?: current?.plan?.targetReps ?: 0,
-            rir = pf?.rir ?: prevLog?.rir ?: current?.plan?.rirMin ?: 2,
+            rir = pf?.rir ?: current?.let { it.plan.rirForSet(setNumber, it.plannedCount, it.exercise.isSeconds) } ?: 2,
             stage = pf?.stage ?: prevLog?.leverageStage ?: current?.exercise?.leverageStage,
             height = pf?.height ?: prevLog?.heightCm ?: current?.plan?.heightCm ?: if (current?.exercise?.isJump == true) 60 else null,
         )
@@ -168,6 +178,13 @@ object WorkoutPlanner {
             resting = isResting,
             side = current?.pendingSide,
         )
+    }
+
+    fun restBetween(from: ExerciseEntity, to: ExerciseEntity, plan: SessionPlan, paired: Boolean): Int {
+        val sameLever = !from.isSeconds && to.isSeconds &&
+            from.stageGroup == ru.streetlift.tracker.domain.StageGroups.LEVER && from.stageGroup == to.stageGroup &&
+            listOf("горизонт", "вис").any { from.name.contains(it, true) && to.name.contains(it, true) }
+        return RestRecommender.between(from.type, paired, plan, sameLever).seconds
     }
 
     /** Последовательно: А1 А2 А3 Б1 Б2… Чередование: А1 Б1 А2 Б2… */

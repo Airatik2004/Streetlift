@@ -59,10 +59,15 @@ class WorkoutRepository(private val db: AppDatabase) {
     val lastAlt: Flow<ru.streetlift.tracker.data.db.LastAlt?> = sessionDao.observeLastAlt()
     val allSets: Flow<List<SetLogEntity>> = sessionDao.observeAllSets()
     val skips: Flow<List<ru.streetlift.tracker.data.db.SkipEntity>> = sessionDao.observeSkips()
-    val stages: Flow<List<StageEntity>> = programDao.observeStages()
+    val stages: Flow<List<StageEntity>> = programDao.observeStages().map { orderedStages(it) }
     val stageArchive: Flow<List<StageArchiveEntity>> = programDao.observeArchive()
 
-    suspend fun getStages(): List<StageEntity> = programDao.getStages()
+    suspend fun getStages(): List<StageEntity> = orderedStages(programDao.getStages())
+
+    private fun orderedStages(stages: List<StageEntity>): List<StageEntity> {
+        val order = DefaultTemplate.builtInStages().associate { it.name to it.position }
+        return stages.sortedWith(compareBy({ it.groupKey }, { order[it.name] ?: it.position }))
+    }
 
     fun observeSets(sessionId: Long): Flow<List<SetLogEntity>> = sessionDao.observeSets(sessionId)
 
@@ -791,6 +796,13 @@ class WorkoutRepository(private val db: AppDatabase) {
         settingsDao.upsert(s.copy(nextWorkoutEpochDay = base + 1))
     }
 
+    suspend fun postponeReminder(sentDay: Long) = db.withTransaction {
+        val s = getSettings()
+        if (sessionDao.getActive() != null) return@withTransaction
+        val date = reminderTomorrow(sentDay, s.nextWorkoutEpochDay, today()) ?: return@withTransaction
+        settingsDao.upsert(s.copy(nextWorkoutEpochDay = date))
+    }
+
     suspend fun setDeload(want: Boolean) {
         val s = getSettings()
         // Общая разгрузка всего сразу; выключение — обратно к своим разгрузкам упражнений
@@ -1055,6 +1067,9 @@ class WorkoutRepository(private val db: AppDatabase) {
  * Индекс следующего дня цикла. На выходе на пик — день с пиковым упражнением,
  * ещё не сделанным в текущей фазе (чтобы пропуски не выбивали пиковые упражнения).
  */
+internal fun reminderTomorrow(sentDay: Long, planned: Long?, today: Long): Long? =
+    (sentDay + 1).takeIf { it >= today && (planned == null || planned <= sentDay) }
+
 fun plannedDayIndex(
     s: SettingsEntity,
     days: List<DayEntity>,

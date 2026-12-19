@@ -68,6 +68,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import ru.streetlift.tracker.data.db.SetLogEntity
 import ru.streetlift.tracker.data.repo.WorkoutRepository
 import ru.streetlift.tracker.domain.Fmt
+import ru.streetlift.tracker.domain.rirLabel
 import ru.streetlift.tracker.domain.ProgressionEngine
 import ru.streetlift.tracker.timer.RestTimer
 import ru.streetlift.tracker.timer.TimerActions
@@ -254,8 +255,9 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
                                 val gap = l2 != null && kotlin.math.abs(log.reps - l2.reps) >= 2
                                 Text(
                                     if (sided) {
-                                        "${bandWeight(log.weightKg)} × ${sideLetter(log.side)} ${log.reps}" +
-                                            (l2?.let { " / ${sideLetter(it.side)} ${it.reps}" } ?: "") + " · ${Fmt.rirValue(minOf(log.rir, l2?.rir ?: log.rir))}"
+                                        listOfNotNull(log, l2).joinToString("\n") {
+                                            "${sideLetter(it.side)} ${bandWeight(it.weightKg)} × ${it.reps} · RIR ${Fmt.rirValue(it.rir)}"
+                                        }
                                     } else if (log.heightCm != null) {
                                         "${log.heightCm} см · ${bandWeight(log.weightKg)} × ${log.reps}"
                                     } else {
@@ -324,6 +326,9 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
         SetEditDialog(
             log = log,
             log2 = log2,
+            stages = ui.stages.filter { stage ->
+                stage.groupKey == ui.blocks.firstOrNull { it.exercise.id == log.exerciseId }?.exercise?.stageGroup
+            },
             scale = ui.blocks.firstOrNull { it.exercise.id == log.exerciseId }?.exercise?.loadScale,
             onDismiss = { logToDelete = null },
             onSave = {
@@ -386,9 +391,9 @@ private fun RestPanel(timer: RestTimer.State, ui: WorkoutUi) {
         textAlign = TextAlign.Center,
     )
     Text(
-        if (ru.streetlift.tracker.domain.Power.Lift.byId(cur.exercise.id) != null) "${Fmt.step(cur.plan.weightKg)} кг · ${cur.plan.targetReps} повт. · ${Fmt.rir(cur.plan.rirMin, cur.plan.rirMax)}"
+        if (ru.streetlift.tracker.domain.Power.Lift.byId(cur.exercise.id) != null) "${Fmt.step(cur.plan.weightKg)} кг · ${cur.plan.targetReps} повт. · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}"
         else if (cur.plan.isCalibration) "Калибровка · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} ${if (cur.exercise.isSeconds) "с" else "повт."} · RIR ${cur.plan.rirMin}"
-        else "${Fmt.weight(cur.plan.weightKg)} · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} ${if (cur.exercise.isSeconds) "с" else "повт."} · ${Fmt.rir(cur.plan.rirMin, cur.plan.rirMax)}",
+        else "${Fmt.weight(cur.plan.weightKg)} · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} ${if (cur.exercise.isSeconds) "с" else "повт."} · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -464,20 +469,21 @@ private fun WorkPanel(
             ru.streetlift.tracker.domain.Power.Lift.byId(cur.exercise.id) != null && plan.isCalibration ->
                 "Калибровка: ${Fmt.step(plan.weightKg)} кг на ${plan.targetReps} повт. (или сколько выйдет), честно отметьте запас — по подходу посчитаются веса подготовки"
             ru.streetlift.tracker.domain.Power.Lift.byId(cur.exercise.id) != null ->
-                "${Fmt.step(plan.weightKg)} кг на штанге · ${plan.targetReps} повт. · ${Fmt.rir(plan.rirMin, plan.rirMax)}"
+                "${Fmt.step(plan.weightKg)} кг на штанге · ${plan.targetReps} повт. · ${plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}"
             cur.exercise.isJump && plan.isCalibration -> "Калибровка: поставьте максимальную высоту (кратно 15 см), на которую уверенно прыгаете, без веса"
             cur.exercise.isJump -> "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.targetReps} прыжков, чистое приземление"
             plan.isCalibration -> "Калибровка: подберите вес/стадию на ${Fmt.range(plan.repsMin, plan.repsMax)} $unit с запасом ${plan.rirMin}"
-            else -> "${Fmt.weight(plan.weightKg)} · ${Fmt.range(plan.repsMin, plan.repsMax)} ${unit} (цель ${plan.targetReps}+) · ${Fmt.rir(plan.rirMin, plan.rirMax)}"
+            else -> "${Fmt.weight(plan.weightKg)} · ${Fmt.range(plan.repsMin, plan.repsMax)} ${unit} (цель ${plan.targetReps}+) · ${plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}"
         },
         style = MaterialTheme.typography.bodyMedium,
         textAlign = TextAlign.Center,
     )
-    if (plan.isEmergencyDeload) Tag("Аварийная разгрузка упражнения", WarnOrange)
+    if (plan.isEmergencyDeload) Tag("Разгрузка", WarnOrange)
+    else if (plan.isDeload && !ui.isDeload) Tag("Разгрузка", DeloadGreen)
     if (plan.isPeakTarget) Tag("Пиковое упражнение")
     Spacer(Modifier.height(8.dp))
 
-    if (plan.isCalibration && cur.exercise.stageGroup != null) {
+    if (cur.exercise.stageGroup != null) {
         StagePicker(
             stages = ui.stages.filter { it.groupKey == cur.exercise.stageGroup },
             selected = ui.currentStage,

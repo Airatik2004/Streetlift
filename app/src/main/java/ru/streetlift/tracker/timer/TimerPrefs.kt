@@ -17,6 +17,9 @@ object TimerPrefs {
         val soundUri: String? = null,
         /** Громкость 0.1..1.0 (Android 9+). */
         val volume: Float = 1f,
+        val btVolume: Float = volume,
+        val pipLevel: Float = 1f,
+        val signalLevel: Float = 0.55f,
         val vibration: Boolean = true,
         /** Куда выводить звук: Bluetooth-гарнитура и/или динамик телефона (независимо). */
         val outBt: Boolean = true,
@@ -74,6 +77,9 @@ object TimerPrefs {
             soundEnabled = p.getBoolean("soundEnabled", true),
             soundUri = p.getString("soundUri", null),
             volume = p.getFloat("volume", 1f),
+            btVolume = p.getFloat("btVolume", p.getFloat("volume", 1f)),
+            pipLevel = p.getFloat("pipLevel", 1f),
+            signalLevel = p.getFloat("signalLevel", 0.55f),
             vibration = p.getBoolean("vibrationOn", true),
             outBt = p.getBoolean("outBt", true),
             outSpeaker = p.getBoolean("outSpeaker", false),
@@ -96,6 +102,9 @@ object TimerPrefs {
             .putBoolean("soundEnabled", prefs.soundEnabled)
             .putString("soundUri", prefs.soundUri)
             .putFloat("volume", prefs.volume)
+            .putFloat("btVolume", prefs.btVolume)
+            .putFloat("pipLevel", prefs.pipLevel)
+            .putFloat("signalLevel", prefs.signalLevel)
             .putBoolean("vibrationOn", prefs.vibration)
             .putBoolean("outBt", prefs.outBt)
             .putBoolean("outSpeaker", prefs.outSpeaker)

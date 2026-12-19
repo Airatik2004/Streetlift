@@ -60,6 +60,7 @@ import ru.streetlift.tracker.domain.CompKind
 import ru.streetlift.tracker.domain.Competition
 import ru.streetlift.tracker.domain.Discipline
 import ru.streetlift.tracker.domain.Fmt
+import ru.streetlift.tracker.domain.rirSummary
 import ru.streetlift.tracker.domain.PeakPhase
 import ru.streetlift.tracker.domain.Power
 import ru.streetlift.tracker.domain.Peaking
@@ -538,7 +539,7 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
                 Tag("Пауэр · $label", MaterialTheme.colorScheme.primary)
             }
             Text(
-                "${Fmt.step(plan.weightKg)} кг · ${plan.sets} × ${plan.targetReps} · ${Fmt.rir(plan.rirMin, plan.rirMax)}",
+                "${Fmt.step(plan.weightKg)} кг · ${plan.sets} × ${plan.targetReps} · ${plan.rirSummary(e.isSeconds)}",
                 style = MaterialTheme.typography.bodyLarge,
             )
             if (plan.isCalibration) {
@@ -557,7 +558,7 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
             when {
                 plan.isPeakTarget -> Tag("Пик", MaterialTheme.colorScheme.primary)
                 plan.isCalibration -> Tag("Калибровка", MaterialTheme.colorScheme.secondary)
-                plan.isEmergencyDeload -> Tag("Авар. разгрузка", WarnOrange)
+                plan.isEmergencyDeload -> Tag("Разгрузка", WarnOrange)
                 plan.isDeload -> Tag("Разгрузка", DeloadGreen)
                 normalPhase && !globalDeload && e.deloadDue(deloadEvery) && e.skipPlannedDeload == true -> Tag("Без разгрузки", DeloadGreen)
             }
@@ -582,7 +583,7 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
         } else {
             Text(
                 if (e.isJump) "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${plan.targetReps}"
-                else "${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · ${Fmt.rir(plan.rirMin, plan.rirMax)}",
+                else "${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · ${plan.rirSummary(e.isSeconds)}",
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
@@ -1247,7 +1248,7 @@ private fun RunPlanCard(s: SettingsEntity, runData: List<RunPlan.RunData>, onEdi
                 )
             }
             Text(
-                "Силовые — в поддержке. Пробежку по плану можно запустить во вкладке «Таймер» → «Бег».",
+                "Силовые — в поддержке. Пробежку по плану можно запустить во вкладке «Время» → «Бег».",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

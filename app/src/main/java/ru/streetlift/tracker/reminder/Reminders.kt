@@ -122,7 +122,13 @@ object Reminders {
         when (intent.action) {
             ACTION_POSTPONE -> {
                 NotificationManagerCompat.from(context).cancel(NOTIF_ID)
-                scope.launch { try { repo.postpone() } finally { done() } }
+                val sentDay = intent.getLongExtra(EXTRA_DAY, -1L)
+                scope.launch {
+                    try {
+                        if (sentDay >= 0) repo.postponeReminder(sentDay)
+                        reschedule(context, repo.getSettings())
+                    } finally { done() }
+                }
             }
             ACTION_FIRE -> {
                 val kind = intent.getStringExtra(EXTRA_KIND) ?: return done()
@@ -142,7 +148,7 @@ object Reminders {
                     }
                     if (enabled && pending && !repo.hasActiveSession()) {
                         val dayName = repo.plannedDay()?.name.orEmpty()
-                        notify(context, kind, dayName)
+                        notify(context, kind, dayName, today)
                     }
                     reschedule(context, s)
                   } finally { done() }
@@ -153,7 +159,7 @@ object Reminders {
     }
 
     @SuppressLint("MissingPermission")
-    private fun notify(context: Context, kind: String, dayName: String) {
+    private fun notify(context: Context, kind: String, dayName: String, sentDay: Long) {
         val open = PendingIntent.getActivity(
             context, 20,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -183,7 +189,8 @@ object Reminders {
             )
             val later = PendingIntent.getBroadcast(
                 context, 22,
-                Intent(context, ReminderReceiver::class.java).setAction(ACTION_POSTPONE),
+                Intent(context, ReminderReceiver::class.java).setAction(ACTION_POSTPONE)
+                    .putExtra(EXTRA_DAY, sentDay),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             b.addAction(0, "Начать", start).addAction(0, "Завтра", later)

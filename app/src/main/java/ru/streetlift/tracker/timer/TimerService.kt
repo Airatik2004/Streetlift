@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import ru.streetlift.tracker.MainActivity
 import ru.streetlift.tracker.R
 import ru.streetlift.tracker.domain.Fmt
+import ru.streetlift.tracker.domain.rirLabel
 import ru.streetlift.tracker.workout.ActiveWorkout
 import ru.streetlift.tracker.workout.PlanResult
 import kotlin.math.abs
@@ -218,7 +219,7 @@ class TimerService : Service() {
             else "${p.heightCm} см · ${Fmt.weight(p.weightKg)} · ${p.targetReps} прыжков"
         }
         return if (p.isCalibration) "Калибровка · ${Fmt.range(p.repsMin, p.repsMax)} $u · RIR ${p.rirMin}"
-        else "${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · ${Fmt.rir(p.rirMin, p.rirMax)}"
+        else "${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · ${p.rirLabel(r.setNumber, cur.plannedCount, cur.exercise.isSeconds)}"
     }
 
     private fun buildOngoing(st: RestTimer.State): Notification {

@@ -113,7 +113,9 @@ object SignalPlayer {
                 )
                 mp.setDataSource(app, uri)
                 if (dev != null && Build.VERSION.SDK_INT >= 28) mp.setPreferredDevice(dev)
-                val v = p.volume.coerceIn(0.1f, 1f)
+                val channel = if (toBt || (dev == null && p.outBt && !p.outSpeaker)) p.btVolume else p.volume
+                val level = if (uri == rawUri(app, R.raw.timer_pip)) p.pipLevel else p.signalLevel
+                val v = (channel * level).coerceIn(0f, 1f)
                 mp.setVolume(v, v)
                 mp.setOnCompletionListener { done -> release(done) }
                 mp.setOnErrorListener { bad, _, _ -> release(bad); true }

@@ -318,7 +318,7 @@ fun TimerScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        ModeSwitch(listOf("Бег", "Отдых", "Секундомер", "Интервалы"), pager.currentPage) {
+        ModeSwitch(listOf("Бег", "Таймер", "Секундомер", "Интервалы"), pager.currentPage) {
             scope.launch { pager.animateScrollToPage(it) }
         }
         // Листается только блок режима (таймер + его настройки)
@@ -618,19 +618,20 @@ fun SignalSettingsCard(p: TimerPrefs.Prefs, update: (TimerPrefs.Prefs) -> Unit) 
                 if (p.soundUri != null) {
                     TextButton(onClick = { update(p.copy(soundUri = null)) }) { Text("Вернуть встроенный свисток") }
                 }
-                Text("Громкость: ${(p.volume * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
-                Slider(
-                    value = p.volume,
-                    onValueChange = { update(p.copy(volume = it)) },
-                    valueRange = 0.1f..1f,
-                )
+                VolumeControl("Наушники", p.btVolume) { update(p.copy(btVolume = it)) }
+                VolumeControl("Динамик", p.volume) { update(p.copy(volume = it)) }
+                VolumeControl("Короткие сигналы", p.pipLevel) { update(p.copy(pipLevel = it)) }
+                VolumeControl("Финальный сигнал", p.signalLevel) { update(p.copy(signalLevel = it)) }
+                TextButton(onClick = { ru.streetlift.tracker.timer.SignalPlayer.pip(ctx) }) {
+                    Text("Проверить короткий сигнал")
+                }
             }
 
             Button(onClick = { ru.streetlift.tracker.timer.SignalPlayer.signal(ctx) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Проверить сигнал")
             }
             Text(
-                "Звук идёт через громкость мультимедиа. Если включена только гарнитура, а она не подключена — будет только вибрация.",
+                "Наушники используют громкость мультимедиа, динамик — будильника. Уровень сигнала задаётся относительно громкости устройства.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -695,4 +696,10 @@ private fun IntervalPrograms(current: IntervalTimer.Config, onLoad: (TimerPrefs.
             },
         )
     }
+}
+
+@Composable
+private fun VolumeControl(title: String, level: Float, onChange: (Float) -> Unit) {
+    Text("$title · ${(level * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+    Slider(value = level, onValueChange = onChange, valueRange = 0f..1f)
 }

@@ -6,6 +6,14 @@ data class RestRecommendation(val seconds: Int, val reason: String)
 object RestRecommender {
     const val DELOAD_CUT_SECONDS = 30
 
+    fun between(
+        type: ExerciseType, alternating: Boolean, plan: SessionPlan, sameLever: Boolean = false,
+    ): RestRecommendation = when {
+        plan.isPeakTarget -> RestRecommendation(240, "Пиковые подходы подряд · 4:00")
+        sameLever -> RestRecommendation(300, "Удержание сразу после динамики на том же рычаге · 5:00")
+        else -> recommend(type, alternating, plan.isDeload)
+    }
+
     fun recommend(type: ExerciseType, alternating: Boolean, deload: Boolean): RestRecommendation {
         val (base, reason) = when (type) {
             ExerciseType.HEAVY_LEVER, ExerciseType.EXPLOSIVE ->

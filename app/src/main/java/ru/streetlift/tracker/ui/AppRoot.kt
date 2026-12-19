@@ -43,7 +43,7 @@ private data class Tab(val route: String, val label: String, val icon: ImageVect
 private val tabs = listOf(
     Tab("home", "Главная", Icons.Filled.Home),
     Tab("editor", "Цикл", Icons.Filled.Tune),
-    Tab("timer", "Таймер", Icons.Filled.Timer),
+    Tab("timer", "Время", Icons.Filled.Timer),
     Tab("stats", "Статистика", Icons.Filled.BarChart),
 )
 
@@ -75,18 +75,19 @@ fun AppRoot(repo: WorkoutRepository) {
     val startRequest by ru.streetlift.tracker.NavRequests.startWorkout.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(startRequest) {
         if (!startRequest) return@LaunchedEffect
-        ru.streetlift.tracker.NavRequests.startWorkout.value = false
-        val id = repo.startPlanned() ?: return@LaunchedEffect
-        if (nav.currentBackStackEntry?.destination?.route?.startsWith("workout") != true) {
+        // Сброс ключа до завершения suspend-вызова отменяет сам LaunchedEffect.
+        val id = repo.startPlanned()
+        if (id != null && nav.currentBackStackEntry?.arguments?.getLong("sessionId") != id) {
             nav.navigate("workout/$id") { launchSingleTop = true }
         }
+        ru.streetlift.tracker.NavRequests.startWorkout.value = false
     }
     val tabRequest by ru.streetlift.tracker.NavRequests.openTab.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(tabRequest) {
         val tab = tabRequest ?: return@LaunchedEffect
-        ru.streetlift.tracker.NavRequests.openTab.value = null
         if (nav.currentBackStackEntry?.destination?.route != "main") nav.popBackStack("main", inclusive = false)
         pager.scrollToPage(tab.coerceIn(0, tabs.size - 1))
+        ru.streetlift.tracker.NavRequests.openTab.value = null
     }
 
     Scaffold(

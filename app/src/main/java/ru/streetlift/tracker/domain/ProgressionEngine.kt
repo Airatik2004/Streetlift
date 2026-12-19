@@ -88,6 +88,23 @@ data class SessionPlan(
     val heightCm: Int? = null,
 )
 
+/** Ориентир для ввода. Фактический RIR пользователь отмечает отдельно. */
+fun SessionPlan.rirForSet(number: Int, count: Int, seconds: Boolean = false): Int {
+    if (seconds || isCalibration || isDeload || peakPhase != PeakPhase.NONE || heightCm != null) return rirMin
+    val start = maxOf(rirMax, rirMin + if (repsMin >= 15) 2 else 1).coerceAtMost(5)
+    if (count <= 1) return rirMin
+    return rirMin + ((start - rirMin) * (count - number).coerceIn(0, count - 1).toFloat() / (count - 1)).roundToInt()
+}
+
+fun SessionPlan.rirLabel(number: Int, count: Int, seconds: Boolean): String =
+    if (seconds || isCalibration || isDeload || peakPhase != PeakPhase.NONE || heightCm != null) Fmt.rir(rirMin, rirMax)
+    else "RIR ${Fmt.rirValue(rirForSet(number, count))}"
+
+fun SessionPlan.rirSummary(seconds: Boolean): String {
+    val first = rirForSet(1, sets, seconds)
+    return if (first == rirMin) Fmt.rir(rirMin, rirMax) else "RIR $first → $rirMin"
+}
+
 data class CycleState(
     /** Позиция следующего дня в цикле (0-based). */
     val dayIndex: Int,

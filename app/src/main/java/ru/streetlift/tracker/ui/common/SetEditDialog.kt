@@ -1,6 +1,7 @@
 package ru.streetlift.tracker.ui.common
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -48,6 +49,7 @@ fun SetEditDialog(
     scale: ru.streetlift.tracker.domain.LoadScale? = null,
     /** Вторая сторона того же подхода (у односторонних). */
     log2: SetLogEntity? = null,
+    stages: List<ru.streetlift.tracker.data.db.StageEntity> = emptyList(),
 ) {
     // Стороны по порядку: левая, затем правая; открывается та, что передана первой
     val logs = remember(log, log2) {
@@ -55,6 +57,7 @@ fun SetEditDialog(
     }
     val weights = remember(logs) { mutableStateListOf(*logs.map { Fmt.weightValue(it.weightKg) }.toTypedArray()) }
     val repsList = remember(logs) { mutableStateListOf(*logs.map { it.reps.toString() }.toTypedArray()) }
+    val leverage = remember(logs) { mutableStateListOf<String?>().apply { addAll(logs.map { it.leverageStage }) } }
     val rirs = remember(logs) { mutableStateListOf(*logs.map { it.rir }.toTypedArray()) }
     var sel by remember(logs) { mutableIntStateOf(logs.indexOf(log).coerceAtLeast(0)) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -88,7 +91,7 @@ fun SetEditDialog(
             Text("${cur.exerciseName} · подход ${cur.setIndex}" + if (sideText.isNotEmpty()) " · $sideText" else "")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (logs.size > 1) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         logs.forEachIndexed { i, l ->
@@ -108,6 +111,7 @@ fun SetEditDialog(
                 }
                 // key: при смене стороны поля пересоздаются с её значениями
                 key(sel) {
+                    if (stages.isNotEmpty()) StagePicker(stages, leverage[sel], { leverage[sel] = it })
                     OutlinedTextField(
                         value = weights[sel],
                         onValueChange = { weights[sel] = it },
@@ -149,6 +153,7 @@ fun SetEditDialog(
                                 weightKg = ProgressionEngine.roundWeight(w).let { scale?.snapManual(it) ?: it },
                                 reps = parsedR[i]!!,
                                 rir = rirs[i],
+                                leverageStage = leverage[i],
                             )
                             if (updated != l) onSave(updated)
                         }

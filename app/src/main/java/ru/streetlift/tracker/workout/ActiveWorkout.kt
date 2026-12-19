@@ -50,9 +50,6 @@ object ActiveWorkout {
 
     fun owner(id: Long) = "session_$id"
 
-    /** Пауза на смену стороны у односторонних упражнений. */
-    const val SIDE_SWITCH_MS = 30_000L
-
     private fun repo(ctx: Context): WorkoutRepository = (ctx.applicationContext as StreetLiftApp).repository
 
     /** Начать/продолжить отслеживание тренировки. */
@@ -128,7 +125,13 @@ object ActiveWorkout {
     }
 
     /** Тренировка завершена или отменена. */
+    private fun resetHold() {
+        val stopwatch = ru.streetlift.tracker.timer.Stopwatch
+        if (stopwatch.state.value.owner == "hold") stopwatch.reset()
+    }
+
     fun end() {
+        resetHold()
         job?.cancel()
         job = null
         _sessionId.value = null
@@ -145,7 +148,7 @@ object ActiveWorkout {
 
     /**
      * ⏭ Следующий: на подходе — записать его и начать отдых; на отдыхе — закончить отдых.
-     * [byPlan] — из уведомления: записать ровно по плану (вес, цель повторов, верхний RIR).
+     * [byPlan] — из уведомления: записать ровно по плану (вес, цель повторов, целевой RIR).
      */
     fun next(ctx: Context, byPlan: Boolean = false) {
         val r = _result.value ?: return
@@ -154,8 +157,9 @@ object ActiveWorkout {
             return
         }
         val cur = r.current ?: return
+        resetHold()
         val d = if (byPlan) {
-            Draft(cur.plan.weightKg, cur.plan.targetReps, cur.plan.rirMax, r.defaults.stage, cur.plan.heightCm)
+            Draft(cur.plan.weightKg, cur.plan.targetReps, r.defaults.rir, r.defaults.stage, cur.plan.heightCm)
         } else {
             draft?.takeIf { draftKey == r.stepKey } ?: r.defaults
         }
@@ -181,19 +185,20 @@ object ActiveWorkout {
             )
             prefill.update { it - r.stepKey }
             draft = null
-            val firstOfPair = cur.unilateral && cur.logs.size % 2 == 0
-            when {
-                // Первая сторона сделана — 30 с на смену стороны
-                firstOfPair -> TimerActions.start(app, SIDE_SWITCH_MS, owner = owner(r.session.id))
-                r.doneSets + 1 < r.plannedSets ->
-                    TimerActions.start(app, r.recommend(cur).seconds * 1000L, owner = owner(r.session.id))
+            r.restAfterCurrent()?.let { seconds ->
+                TimerActions.start(app, seconds * 1000L, owner = owner(r.session.id))
             }
         }
     }
 
-    /** ⏮ Предыдущий: откатить последний записанный подход (значения вернутся в ввод). */
+    /** ⏮ С подхода вернуться на отдых, с отдыха — отменить запись подхода. */
     fun prev(ctx: Context) {
         val r = _result.value ?: return
+        resetHold()
+        r.previousRest()?.let { seconds ->
+            TimerActions.start(ctx.applicationContext, seconds * 1000L, owner = owner(r.session.id))
+            return
+        }
         if (r.resting) TimerActions.reset()
         val logs = r.blocks.flatMap { it.logs }
         val last = logs.maxByOrNull { it.loggedAt } ?: return

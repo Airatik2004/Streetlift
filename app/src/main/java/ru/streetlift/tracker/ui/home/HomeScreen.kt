@@ -511,7 +511,7 @@ fun HomeScreen(repo: WorkoutRepository, onOpenWorkout: (Long) -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text(last.summary, style = MaterialTheme.typography.bodyMedium)
+                            Text(ru.streetlift.tracker.ui.common.planSummary(last.summary), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }

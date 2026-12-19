@@ -471,3 +471,14 @@ object ProgressionEngine {
         )
     }
 }
+
+fun ProgressionResult.actionLabel(): String = if (emergencyDeloadScheduled) "Разгрузка" else when (decision) {
+    Decision.INCREASE_WEIGHT -> "Увеличиваем вес"
+    Decision.ADD_VOLUME -> "Увеличиваем объём"
+    Decision.REDUCE_VOLUME -> "Уменьшаем объём"
+    Decision.PLATEAU_RESET -> "Уменьшаем вес"
+    Decision.DELOAD_DONE -> "Возвращаем рабочий объём"
+    Decision.CALIBRATED -> "Начинаем рабочие подходы"
+    Decision.STAGE_CEILING -> "Можно сменить рычаг"
+    Decision.HOLD, Decision.NOT_PERFORMED -> "Держим"
+}

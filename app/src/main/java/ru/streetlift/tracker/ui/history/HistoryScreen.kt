@@ -80,6 +80,26 @@ data class HistoryRow(val item: HistoryItem? = null, val skip: ru.streetlift.tra
 
 class HistoryViewModel(private val repo: WorkoutRepository) : ViewModel() {
 
+    val diary = androidx.compose.runtime.mutableStateListOf<SetLogEntity>()
+    var saving by mutableStateOf(false)
+        private set
+
+    fun saveDiary(deload: Boolean, done: () -> Unit, error: (String) -> Unit) {
+        if (saving || diary.isEmpty()) return
+        saving = true
+        viewModelScope.launch {
+            try {
+                repo.saveDiary(diary.toList(), deload)
+                diary.clear()
+                done()
+            } catch (e: Exception) {
+                error("Не удалось сохранить тренировку")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
     val items: StateFlow<List<HistoryItem>> = combine(repo.finishedSessions, repo.allSets) { sessions, sets ->
         val bySession = sets.groupBy { it.sessionId }
         sessions.map { s ->
@@ -140,15 +160,39 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
     val vm: HistoryViewModel = viewModel(factory = viewModelFactory { initializer { HistoryViewModel(repo) } })
     val history by vm.items.collectAsStateWithLifecycle()
     val skips by vm.skips.collectAsStateWithLifecycle()
+    val stages by repo.stages.collectAsStateWithLifecycle(initialValue = emptyList())
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Все") }
+    androidx.compose.runtime.LaunchedEffect(focusSessionId) {
+        if (focusSessionId != null) { query = ""; filter = "Все" }
+    }
     // Тренировки и пропуски — вместе, по дате
-    val rows = remember(history, skips) {
-        (history.map { HistoryRow(item = it) } + skips.map { HistoryRow(skip = it) }).sortedByDescending { it.at }
+    val rows = remember(history, skips, query, filter) {
+        val term = query.trim()
+        (history.map { HistoryRow(item = it) } + skips.map { HistoryRow(skip = it) }).filter { row ->
+            val entry = row.item
+            val matches = when (filter) {
+                "Тренировки" -> entry != null
+                "Пропуски" -> row.skip != null
+                "Разгрузки" -> entry?.session?.isDeload == true || entry?.byExercise?.any { (_, sets) -> sets.any { it.isDeload } } == true
+                "Пик" -> entry?.session?.peakPhase != null
+                "Дневник" -> entry?.session?.roundNumber == 0
+                else -> true
+            }
+            matches && (term.isEmpty() || (entry?.session?.dayName ?: row.skip?.dayName.orEmpty()).contains(term, true) ||
+                entry?.byExercise?.any { it.first.contains(term, true) } == true || formatDateTime(row.at).contains(term, true))
+        }.sortedByDescending { it.at }
     }
     val archive by vm.archive.collectAsStateWithLifecycle()
     val rollbackableId by vm.rollbackableId.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val toast: (String) -> Unit = { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
 
+    var journalOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val firstDay = history.filter { it.session.roundNumber == 0 }.minOfOrNull { it.session.startedAt }
+        ?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
+    val week = diaryWeek(firstDay, LocalDate.now())
+    if (journalOpen) DiaryDialog(vm, week, { journalOpen = false }, toast)
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     var toDelete by remember { mutableStateOf<SessionEntity?>(null) }
     var editSet by remember { mutableStateOf<SetLogEntity?>(null) }
@@ -160,7 +204,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
         val pos = rows.indexOfFirst { it.item?.session?.id == id }
         if (pos < 0) return@LaunchedEffect
         expanded = expanded + id
-        val before = 1 + (if (archive.isNotEmpty()) 1 else 0)
+        val before = 2 + (if (archive.isNotEmpty()) 1 else 0)
         listState.scrollToItem(before + pos)
         onFocused()
     }
@@ -210,6 +254,25 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
             }
         }
 
+        item(key = "filters") {
+            Column {
+                OutlinedButton(onClick = { journalOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (vm.diary.isNotEmpty()) "Продолжить запись" else if (week == 5)
+                        "Свободная тренировка · неделя разгрузки" else "Записать тренировку без программы")
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    label = { Text("День, упражнение, рычаг или дата") },
+                    trailingIcon = { if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { query = "" }) { Text("Сброс") } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Все", "Тренировки", "Разгрузки", "Пик", "Пропуски", "Дневник").forEach { option ->
+                        androidx.compose.material3.FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option) })
+                    }
+                }
+            }
+        }
         if (archive.isNotEmpty()) {
             item {
                 Card(Modifier.fillMaxWidth()) {
@@ -235,7 +298,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
         if (rows.isEmpty()) {
             item {
                 Text(
-                    "Пока нет завершённых тренировок.",
+                    if (filter == "Все" && query.isBlank()) "Пока нет завершённых тренировок." else "По этому фильтру записей нет.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -262,7 +325,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
                                 Text(
                                     "${formatDateTime(s.startedAt)}" +
                                         (s.priority?.let { p -> runCatching { ru.streetlift.tracker.domain.Priority.valueOf(p) }.getOrNull() }?.let { " · ${it.title.lowercase()}" } ?: "") +
-                                        " · цикл ${s.shownCycle} из 5",
+                                        (if (s.roundNumber == 0) "" else " · цикл ${s.shownCycle} из 5"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -296,7 +359,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
                         if (isOpen && s.summary.isNotBlank()) {
                             HorizontalDivider()
                             Text("Решения движка:", style = MaterialTheme.typography.labelLarge)
-                            Text(s.summary, style = MaterialTheme.typography.bodySmall)
+                            Text(ru.streetlift.tracker.ui.common.planSummary(s.summary), style = MaterialTheme.typography.bodySmall)
                         } else if (s.summary.isNotBlank()) {
                             Text(
                                 "Нажмите, чтобы увидеть пересчёт плана",
@@ -325,6 +388,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
     editSet?.let { log ->
         SetEditDialog(
             log = log,
+            stages = stages.filter { it.groupKey == ru.streetlift.tracker.domain.StageGroups.groupForName(log.exerciseName) },
             onDismiss = { editSet = null },
             onSave = {
                 vm.updateSet(it)

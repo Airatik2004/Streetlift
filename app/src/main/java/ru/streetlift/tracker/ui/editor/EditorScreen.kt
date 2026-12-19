@@ -58,6 +58,11 @@ import ru.streetlift.tracker.data.db.StageEntity
 import ru.streetlift.tracker.data.repo.WorkoutRepository
 import ru.streetlift.tracker.domain.ExerciseMode
 import ru.streetlift.tracker.domain.Fmt
+import ru.streetlift.tracker.domain.Peaking
+import ru.streetlift.tracker.domain.PeakPhase
+import ru.streetlift.tracker.domain.rirSummary
+import ru.streetlift.tracker.workout.WorkoutPlanner
+import ru.streetlift.tracker.workout.StepRow
 import ru.streetlift.tracker.ui.common.ConfirmDialog
 import ru.streetlift.tracker.ui.common.StagePicker
 import ru.streetlift.tracker.ui.common.Stepper
@@ -77,6 +82,8 @@ data class EditorUi(
     val currentPast: Map<Long, List<PastEntry>> = emptyMap(),
     /** Данные пришли из базы (до этого — пустое состояние по умолчанию). */
     val loaded: Boolean = false,
+    val nextId: Long? = null,
+    val active: ru.streetlift.tracker.data.db.SessionEntity? = null,
 )
 
 /** Один выход на день прошлого цикла: тренировка или пропуск, план из снимка. */
@@ -114,10 +121,12 @@ class EditorViewModel(private val repo: WorkoutRepository) : ViewModel() {
         EditorUi(s, d, e.groupBy { it.dayId }.mapValues { (_, v) -> v.sortedBy { it.position } }, st, la)
     }
 
-    val state: StateFlow<EditorUi> = combine(program, repo.finishedSessions, repo.skips) { ui, sessions, skips ->
+    val state: StateFlow<EditorUi> = combine(program, repo.finishedSessions, repo.skips, repo.activeSession) { ui, sessions, skips, active ->
         val ev = ru.streetlift.tracker.domain.PastCycle.events(sessions, skips, ui.days.map { it.id }.toSet())
         val r = ru.streetlift.tracker.domain.PastCycle.rounds(ev, ui.settings.completedRounds + 1)
-        ui.copy(past = if (r.previous.isEmpty()) null else pastBlock(ui, r), currentPast = currentPast(ui, r), loaded = true)
+        val index = ru.streetlift.tracker.data.repo.plannedDayIndex(ui.settings, ui.days, ui.exercises.values.flatten(),
+            sessions, java.time.LocalDate.now().toEpochDay())
+        ui.copy(active = active, nextId = ui.days.getOrNull(index)?.id, past = if (r.previous.isEmpty()) null else pastBlock(ui, r), currentPast = currentPast(ui, r), loaded = true)
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EditorUi())
 
@@ -303,7 +312,9 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                                 Text("День ${day.position + 1} из 4", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                 Text(day.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             }
-                            if (block == 0 && day.position == s.currentDayIndex) Tag("Следующий", MaterialTheme.colorScheme.primary)
+                            if (block == 0 && day.id == (ui.active?.dayId ?: ui.nextId)) {
+                                Tag(if (ui.active != null) "Текущая" else "Следующая", MaterialTheme.colorScheme.primary)
+                            }
                         }
                         // Суперсет — только в текущем цикле, чтобы не дублировать
                         if (block == 0 && dayExercises.size > 1) {
@@ -320,17 +331,27 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                             }
                         }
                         // Уже прошедший день этого цикла — как в предыдущем: дата и план, с каким выходил
-                        val passed = if (block == 0) ui.currentPast[day.id] else null
+                        val passed = if (block == 0 && day.id != (ui.active?.dayId ?: ui.nextId)) ui.currentPast[day.id] else null
                         if (passed != null) {
                             passed.forEach { en -> PastEntryView(day, en) }
                         } else {
                             HorizontalDivider()
-                            ru.streetlift.tracker.domain.ProgramOrder.order(
-                                day.position, dayExercises.filter { it.activeInSlot(slot) }, priority,
-                            ) { it.id in peakIds }.forEach { e ->
+                            val active = ui.active?.takeIf { block == 0 && it.dayId == day.id }
+                            val phase = when {
+                                active != null -> active.peakPhase?.let { PeakPhase.valueOf(it) } ?: PeakPhase.NONE
+                                block == 0 -> Peaking.phaseOn(s.peakEpochDay, workoutDay, s.peakSpanDays)
+                                else -> PeakPhase.NONE
+                            }
+                            val ordered = ru.streetlift.tracker.domain.ProgramOrder.order(
+                                day.position, dayExercises.filter { it.activeInSlot(active?.effectiveAltSlot ?: slot) }, priority,
+                            ) { phase != PeakPhase.NONE && it.id in peakIds }
+                            val preview = remember(ordered, day, active, s, phase, block) {
+                                cyclePreview(day, ordered, s, phase, active, block == 0)
+                            }
+                            ordered.forEach { e ->
                                 // Во втором цикле упражнение, которое было и в первом, показываем «на цикл вперёд»
                                 val ahead = block == 1 && e.activeInSlot(slot0)
-                                ExerciseRow(e, s, block, ahead) { editExercise = e }
+                                ExerciseRow(e, s, block, ahead, preview[e.id]) { editExercise = e }
                             }
                         }
                     }
@@ -711,11 +732,12 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             if (e.mode == ExerciseMode.CALIBRATION) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
+            else if (e.emergencyDeloadNext && !en.isDeload) Tag("Разгрузка", ru.streetlift.tracker.ui.theme.WarnOrange)
             else if (en.isDeload || e.plannedDeload(en.deloadEvery, false)) Tag("Разгрузка", ru.streetlift.tracker.ui.theme.DeloadGreen)
         }
         Text(
             "${Fmt.range(e.minSets, e.maxSets)} × ${Fmt.range(e.effMinReps, e.effMaxReps)}${if (e.isSeconds) " с" else ""} · " +
-                "${Fmt.rir(e.targetRirMin, e.targetRirMax)} · шаг ${Fmt.step(e.weightStep)} кг",
+                "${Fmt.rir(e.targetRirMin, e.targetRirMax)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -732,7 +754,7 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
 }
 
 @Composable
-private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead: Boolean, onClick: () -> Unit) {
+private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead: Boolean, preview: CycleExercise?, onClick: () -> Unit) {
     // «Разгрузка на этот цикл» действует только на текущий цикл
     val forced = s.forcedDeload && block == 0
     Column(
@@ -745,12 +767,20 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead:
             Text(e.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             if (e.mode == ExerciseMode.CALIBRATION && !ahead) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
         }
+        if (preview == null) {
+            Text("Пропуск на подводке", style = MaterialTheme.typography.bodySmall)
+            return@Column
+        }
+        val plan = preview.plan
         Text(
-            "${Fmt.range(e.minSets, e.maxSets)} × ${Fmt.range(e.effMinReps, e.effMaxReps)}${if (e.isSeconds) " с" else ""}" +
-                (if (e.repShift > 0) " (коридор ниже после плато)" else "") + " · " +
-                "${Fmt.rir(e.targetRirMin, e.targetRirMax)} · шаг ${Fmt.step(e.weightStep)} кг",
+            "${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · " +
+                "${plan.rirSummary(e.isSeconds)} · шаг ${Fmt.step(e.weightStep)} кг",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (preview.rest.isNotEmpty()) Text(
+            "Отдых " + preview.rest.joinToString(" / ") { Fmt.clock(it) },
+            style = MaterialTheme.typography.bodySmall,
         )
         e.leverageStage?.let { Text("Стадия: $it", style = MaterialTheme.typography.bodySmall) }
         if (e.stageCeiling) {
@@ -764,6 +794,8 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead:
             }
         } else if (e.mode != ExerciseMode.CALIBRATION) {
             when {
+                preview?.plan?.isEmergencyDeload == true ->
+                    Tag("Разгрузка", ru.streetlift.tracker.ui.theme.WarnOrange)
                 forced || e.plannedDeload(s.deloadEvery, false) ->
                     Tag("Разгрузка", ru.streetlift.tracker.ui.theme.DeloadGreen)
                 e.deloadDue(s.deloadEvery) && e.skipPlannedDeload == true ->
@@ -775,13 +807,43 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead:
         }
         if (e.mode != ExerciseMode.CALIBRATION) {
             Text(
-                (if (e.isJump) "Сейчас: ${e.jumpState?.let { ru.streetlift.tracker.domain.Jumps.describe(it) } ?: "высота не задана"}"
+                (if (plan.isPeakTarget) "На пике · ${Fmt.weight(plan.weightKg)}" else if (e.isJump) "Сейчас: ${e.jumpState?.let { ru.streetlift.tracker.domain.Jumps.describe(it) } ?: "высота не задана"}"
                 else "Сейчас: ${Fmt.weight(e.weightKg)}, ${e.plannedSets} подх., цель ${e.targetReps}+${if (e.isSeconds) " с" else ""}") +
-                    (if (e.altSlot != null) " · через цикл" else "") +
-                    if (e.emergencyDeloadNext && !ahead) " · разгрузка на следующей" else "",
+                    (if (e.altSlot != null) " · через цикл" else ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
     }
+}
+
+private data class CycleExercise(val plan: ru.streetlift.tracker.domain.SessionPlan, val rest: List<Int>)
+
+/** Те же переходы и длительности, что в плеере. Будущий цикл — ориентир по рабочему плану. */
+private fun cyclePreview(
+    day: DayEntity, exercises: List<ExerciseEntity>, s: SettingsEntity, phase: PeakPhase,
+    active: ru.streetlift.tracker.data.db.SessionEntity?, current: Boolean,
+): Map<Long, CycleExercise> {
+    val session = active ?: ru.streetlift.tracker.data.db.SessionEntity(
+        dayId = day.id, dayName = day.name, startedAt = 0L, roundNumber = s.completedRounds + 1,
+        isDeload = current && s.forcedDeload && phase == PeakPhase.NONE, alternating = day.alternating,
+        peakIds = if (phase != PeakPhase.NONE) s.peakExerciseIds else null,
+    )
+    val ids = session.peakIds?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
+    val plans = exercises.mapNotNull { e ->
+        val due = current && phase == PeakPhase.NONE && e.plannedDeload(s.deloadEvery, session.isDeload)
+        val plan = Peaking.resolve(e.toConfig(), e.toState(), e.type, due, phase,
+            e.id in ids, s.bodyWeightKg, s.compTarget(e.id, e.name)) ?: return@mapNotNull null
+        val supported = if (s.endurance && !e.isJump) ru.streetlift.tracker.domain.RunPlan.support(plan) else plan
+        val ready = if (e.isJump && session.readiness == 1) supported
+            else ru.streetlift.tracker.data.repo.applyReadiness(supported, session.readiness)
+        val adjusted = if (session.afterPause) ready.copy(sets = (ready.sets - 1).coerceAtLeast(1)) else ready
+        e.id to if (e.isJump) ru.streetlift.tracker.domain.jumpPlan(e.jumpState, adjusted) else adjusted
+    }.toMap()
+    val result = WorkoutPlanner.compute(session, exercises.filter { it.id in plans }, plans,
+        emptyList(), emptyMap(), emptyMap(), false)
+    val rests = result.rows.zipWithNext().mapNotNull { (work, rest) ->
+        if (work is StepRow.Work && rest is StepRow.Rest) work.block.exercise.id to rest.seconds else null
+    }.groupBy({ it.first }, { it.second })
+    return plans.mapValues { (id, plan) -> CycleExercise(plan, rests[id].orEmpty().distinct()) }
 }

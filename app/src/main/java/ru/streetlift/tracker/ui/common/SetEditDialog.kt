@@ -63,7 +63,7 @@ fun SetEditDialog(
     var confirmDelete by remember { mutableStateOf(false) }
 
     val parsedW = weights.map { parseSignedFloat(it) }
-    val parsedR = repsList.map { it.trim().toIntOrNull() }
+    val parsedR = repsList.mapIndexed { i, value -> ru.streetlift.tracker.timer.parseResult(value, logs[i].isSeconds) }
     val allValid = parsedW.all { it != null } && parsedR.all { it != null }
     val cur = logs[sel]
     val sideText = sideName(cur.side)
@@ -123,11 +123,11 @@ fun SetEditDialog(
                     )
                     OutlinedTextField(
                         value = repsList[sel],
-                        onValueChange = { repsList[sel] = it.filter(Char::isDigit).take(3) },
+                        onValueChange = { repsList[sel] = if (cur.isSeconds) it.take(8) else it.filter(Char::isDigit).take(3) },
                         label = { Text(if (cur.isSeconds) "Секунды" else "Повторы") },
                         singleLine = true,
                         isError = parsedR[sel] == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = if (cur.isSeconds) KeyboardType.Decimal else KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

@@ -129,7 +129,7 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE finishedAt IS NULL ORDER BY startedAt DESC LIMIT 1")
     suspend fun getActive(): SessionEntity?
 
-    @Query("SELECT * FROM sessions WHERE finishedAt IS NOT NULL ORDER BY finishedAt DESC LIMIT 1")
+    @Query("SELECT * FROM sessions WHERE finishedAt IS NOT NULL AND roundNumber > 0 ORDER BY finishedAt DESC LIMIT 1")
     fun observeLastFinished(): Flow<SessionEntity?>
 
     @Query("SELECT * FROM sessions WHERE finishedAt IS NOT NULL ORDER BY startedAt DESC")
@@ -145,7 +145,7 @@ interface SessionDao {
     @Query(
         "SELECT l.exerciseName AS exerciseName, s.roundNumber AS roundNumber FROM set_logs l " +
             "JOIN sessions s ON l.sessionId = s.id " +
-            "WHERE s.finishedAt IS NOT NULL AND l.exerciseName IN ('Пистолетики', 'Прыжки на тумбу') " +
+            "WHERE s.finishedAt IS NOT NULL AND s.roundNumber > 0 AND l.exerciseName IN ('Пистолетики', 'Прыжки на тумбу') " +
             "ORDER BY l.loggedAt DESC LIMIT 1",
     )
     fun observeLastAlt(): Flow<LastAlt?>
@@ -153,7 +153,7 @@ interface SessionDao {
     @Query(
         "SELECT l.exerciseName AS exerciseName, s.roundNumber AS roundNumber FROM set_logs l " +
             "JOIN sessions s ON l.sessionId = s.id " +
-            "WHERE s.finishedAt IS NOT NULL AND l.exerciseName IN ('Пистолетики', 'Прыжки на тумбу') " +
+            "WHERE s.finishedAt IS NOT NULL AND s.roundNumber > 0 AND l.exerciseName IN ('Пистолетики', 'Прыжки на тумбу') " +
             "ORDER BY l.loggedAt DESC LIMIT 1",
     )
     suspend fun getLastAlt(): LastAlt?

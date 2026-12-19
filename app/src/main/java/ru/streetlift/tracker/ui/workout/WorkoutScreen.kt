@@ -125,7 +125,7 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text("План на следующий цикл") },
-                text = { Text(text) },
+                text = { Text(ru.streetlift.tracker.ui.common.planSummary(text)) },
                 confirmButton = {
                     TextButton(onClick = {
                         summary = null
@@ -345,7 +345,7 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
         AlertDialog(
             onDismissRequest = {},
             title = { Text("План на следующий цикл") },
-            text = { Text(text) },
+            text = { Text(ru.streetlift.tracker.ui.common.planSummary(text)) },
             confirmButton = {
                 TextButton(onClick = {
                     summary = null
@@ -438,12 +438,12 @@ private fun WorkPanel(
     }
     if (editReps) {
         TextInputDialog(
-            title = "Повторения",
+            title = if (cur.exercise.isSeconds) "Секунды" else "Повторения",
             initial = reps.toString(),
-            keyboardType = KeyboardType.Number,
+            keyboardType = if (cur.exercise.isSeconds) KeyboardType.Decimal else KeyboardType.Number,
             onDismiss = { editReps = false },
             onConfirm = { t ->
-                t.trim().toIntOrNull()?.let { onReps(it.coerceIn(0, 200)) }
+                ru.streetlift.tracker.timer.parseResult(t, cur.exercise.isSeconds)?.let { onReps(it.coerceIn(0, 200)) }
                 editReps = false
             },
         )

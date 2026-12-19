@@ -223,3 +223,12 @@ fun rememberRepeatClick(enabled: Boolean = true, onStep: () -> Unit): RepeatClic
     }
     return remember(source) { RepeatClick(source) { if (!repeated.getAndSet(false)) step.value() } }
 }
+
+fun planSummary(value: String) = androidx.compose.ui.text.buildAnnotatedString {
+    append(value)
+    Regex("""(?m)^• .+?: (.+?) — """).findAll(value).forEach { match ->
+        val range = match.groups[1]!!.range
+        addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+            range.first, range.last + 1)
+    }
+}

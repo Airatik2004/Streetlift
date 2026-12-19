@@ -776,8 +776,12 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (preview.rest.isNotEmpty()) Text(
-            "Отдых " + preview.rest.joinToString(" / ") { Fmt.clock(it) },
+        val pauses = buildList<String> {
+            if (e.unilateral) add("смена стороны ${Fmt.clock(WorkoutPlanner.SIDE_SWITCH_SECONDS)}")
+            preview.rest.forEach { add(it) }
+        }
+        if (pauses.isNotEmpty()) Text(
+            "Отдых · " + pauses.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
         )
         e.leverageStage?.let { Text("Стадия: $it", style = MaterialTheme.typography.bodySmall) }
@@ -815,7 +819,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
     }
 }
 
-private data class CycleExercise(val plan: ru.streetlift.tracker.domain.SessionPlan, val rest: List<Int>)
+private data class CycleExercise(val plan: ru.streetlift.tracker.domain.SessionPlan, val rest: List<String>)
 
 /** Те же переходы и длительности, что в плеере. Будущий цикл — ориентир по рабочему плану. */
 private fun cyclePreview(
@@ -842,8 +846,16 @@ private fun cyclePreview(
     }.toMap()
     val result = WorkoutPlanner.compute(session, exercises.filter { it.id in plans }, plans,
         emptyList(), emptyMap(), emptyMap(), false)
-    val rests = result.rows.zipWithNext().mapNotNull { (work, rest) ->
-        if (work is StepRow.Work && rest is StepRow.Rest) work.block.exercise.id to rest.seconds else null
+    val rests = result.rows.windowed(3, 2).mapNotNull { transition ->
+        val from = transition[0] as? StepRow.Work ?: return@mapNotNull null
+        val rest = transition[1] as? StepRow.Rest ?: return@mapNotNull null
+        val to = transition[2] as? StepRow.Work ?: return@mapNotNull null
+        val label = when {
+            from.block.exercise.id == to.block.exercise.id -> "между подходами"
+            from.setNumber < from.block.plannedCount -> "в суперсете"
+            else -> "до смены упражнения"
+        }
+        from.block.exercise.id to "$label ${Fmt.clock(rest.seconds)}"
     }.groupBy({ it.first }, { it.second })
     return plans.mapValues { (id, plan) -> CycleExercise(plan, rests[id].orEmpty().distinct()) }
 }

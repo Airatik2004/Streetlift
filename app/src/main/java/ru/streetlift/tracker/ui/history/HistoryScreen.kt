@@ -222,6 +222,25 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(key = "filters") {
+            Column {
+                OutlinedButton(onClick = { journalOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (vm.diary.isNotEmpty()) "Продолжить запись" else if (week == 5)
+                        "Свободная тренировка · неделя разгрузки" else "Записать тренировку без программы")
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    label = { Text("День, упражнение, рычаг или дата") },
+                    trailingIcon = { if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { query = "" }) { Text("Сброс") } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Все", "Тренировки", "Разгрузки", "Пик", "Пропуски", "Дневник").forEach { option ->
+                        androidx.compose.material3.FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option) })
+                    }
+                }
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -254,25 +273,6 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
             }
         }
 
-        item(key = "filters") {
-            Column {
-                OutlinedButton(onClick = { journalOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (vm.diary.isNotEmpty()) "Продолжить запись" else if (week == 5)
-                        "Свободная тренировка · неделя разгрузки" else "Записать тренировку без программы")
-                }
-                androidx.compose.material3.OutlinedTextField(
-                    value = query, onValueChange = { query = it }, singleLine = true,
-                    label = { Text("День, упражнение, рычаг или дата") },
-                    trailingIcon = { if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { query = "" }) { Text("Сброс") } },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Все", "Тренировки", "Разгрузки", "Пик", "Пропуски", "Дневник").forEach { option ->
-                        androidx.compose.material3.FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option) })
-                    }
-                }
-            }
-        }
         if (archive.isNotEmpty()) {
             item {
                 Card(Modifier.fillMaxWidth()) {

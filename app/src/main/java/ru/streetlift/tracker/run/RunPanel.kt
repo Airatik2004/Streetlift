@@ -37,7 +37,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
-/** «Бег» во вкладке «Таймер»: карта с маршрутом, время, обратный отсчёт, старт / пауза / стоп. */
+/** «Бег» во вкладке «Время»: карта с маршрутом, время, обратный отсчёт, старт / пауза / стоп. */
 @SuppressLint("MissingPermission")
 @Composable
 fun RunPanel(prefs: ru.streetlift.tracker.timer.TimerPrefs.Prefs, update: (ru.streetlift.tracker.timer.TimerPrefs.Prefs) -> Unit) {

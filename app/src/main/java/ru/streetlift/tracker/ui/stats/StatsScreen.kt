@@ -613,7 +613,7 @@ private fun RunsTab(ui: StatsUi, vm: StatsViewModel) {
     }
     if (infos.isEmpty()) {
         Text(
-            "Пробежек пока нет. Запись — во вкладке «Таймер» → «Бег».",
+            "Пробежек пока нет. Запись — во вкладке «Время» → «Бег».",
             Modifier.padding(16.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -280,7 +280,7 @@ fun RestTimerPanel(
     }
 }
 
-/** Вкладка «Таймер»: три режима (свайп или переключатель), под таймером — звук, настройки режима — по ⚙. */
+/** Вкладка «Время»: три режима (свайп или переключатель), под таймером — звук, настройки режима — по ⚙. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun TimerScreen() {

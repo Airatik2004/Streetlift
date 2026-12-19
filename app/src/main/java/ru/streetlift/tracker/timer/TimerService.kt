@@ -80,7 +80,7 @@ class TimerService : Service() {
                 wasFinished = st.finished
             }
         }
-        // Секундомер и интервалы вкладки «Таймер» — тоже в шторке
+        // Секундомер и интервалы вкладки «Время» — тоже в шторке
         scope.launch {
             Stopwatch.state.collect { sw ->
                 if (sw.running) holdWakeLock(120_000)
@@ -283,7 +283,7 @@ class TimerService : Service() {
         return b.build()
     }
 
-    /** Уведомление вкладки «Таймер»: интервалы или секундомер. */
+    /** Уведомление вкладки «Время»: интервалы или секундомер. */
     private fun buildExtras(iv: IntervalTimer.State, sw: Stopwatch.State): Notification {
         val b = NotificationCompat.Builder(this, CH_RUNNING)
             .setSmallIcon(R.drawable.ic_stat_timer)
@@ -355,7 +355,7 @@ class TimerService : Service() {
         return PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** Открыть вкладку «Таймер». */
+    /** Открыть вкладку «Время». */
     private fun openTimerIntent(): PendingIntent {
         val i = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

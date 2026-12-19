@@ -73,13 +73,13 @@ data class PlanResult(
 ) {
     /** Реальный переход из текущего подхода, включая смену стороны. */
     fun restAfterCurrent(): Int? {
-        if (current?.unilateral == true && current.logs.size % 2 == 0) return 30
+        if (current?.unilateral == true && current.logs.size % 2 == 0) return WorkoutPlanner.SIDE_SWITCH_SECONDS
         return (rows.getOrNull(currentRow + 1) as? StepRow.Rest)?.seconds
     }
 
     fun previousRest(): Int? {
         if (resting || current == null) return null
-        if (current.unilateral && current.logs.size % 2 == 1) return 30
+        if (current.unilateral && current.logs.size % 2 == 1) return WorkoutPlanner.SIDE_SWITCH_SECONDS
         return (rows.getOrNull(currentRow - 1) as? StepRow.Rest)?.seconds
     }
 
@@ -92,6 +92,7 @@ data class PlanResult(
 
 /** Порядок подходов, текущий шаг и список шагов — общая логика экрана и уведомления. */
 object WorkoutPlanner {
+    const val SIDE_SWITCH_SECONDS = 30
 
     fun compute(
         session: SessionEntity,

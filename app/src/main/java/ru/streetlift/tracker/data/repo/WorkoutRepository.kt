@@ -529,16 +529,6 @@ class WorkoutRepository(private val db: AppDatabase) {
         )
     }
 
-    /** Нулевой номер зарезервирован под записи без программы. */
-    suspend fun saveDiary(sets: List<SetLogEntity>, deload: Boolean) = db.withTransaction {
-        require(sets.isNotEmpty())
-        val id = sessionDao.insertSession(SessionEntity(
-            dayId = null, dayName = "Свободная тренировка", startedAt = sets.first().loggedAt,
-            finishedAt = System.currentTimeMillis(), roundNumber = 0, isDeload = deload, alternating = false,
-        ))
-        sessionDao.insertSets(sets.map { it.copy(sessionId = id, isDeload = deload) })
-    }
-
     suspend fun logSet(set: SetLogEntity) {
         sessionDao.insertSet(set)
     }
@@ -564,6 +554,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         if (start < 0) return
         var expected: ExerciseEntity? = null
         var revised: ExerciseEntity? = null
+        var legacy: ExerciseEntity? = null
         val allLogs = sessionDao.getAllSets().groupBy { it.sessionId }
         val manual = statsDao.getManual()
         val entries = recordEntries(finished.flatMap { allLogs[it.id].orEmpty() }, manual)
@@ -573,16 +564,18 @@ class WorkoutRepository(private val db: AppDatabase) {
             val logs = allLogs[session.id].orEmpty().sortedBy { it.loggedAt }
             val snap = session.rollback?.let { runCatching { BackupJson.decodeRollback(it) }.getOrNull() }
             if (snap == null) {
-                if (session.roundNumber > 0 && logs.any { it.exerciseId == id || it.exerciseName == expected?.name }) return
+                if (logs.any { it.exerciseId == id || it.exerciseName == expected?.name }) return
                 continue
             }
             val old = snap.exercises.firstOrNull { it.id == id || (it.shareKey != null && it.shareKey == expected?.shareKey) } ?: continue
             if (!old.activeInSlot(session.effectiveAltSlot)) continue
-            if (expected?.let { !old.sameProgress(it) } == true) return
+            if (expected?.let { !old.sameProgress(it) } == true && legacy?.let { old.sameProgress(it) } != true) return
             val input = revised?.let { old.takeProgress(it) } ?: old
             val originalLogs = if (session.id == edited.id) before else logs
             val messages = mutableListOf<String>()
             val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
+            legacy = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), legacyReserve = true)
+                .singleOrNull() ?: old
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
             val summary = session.summary.lines().filterNot { it.startsWith("Рекорд:") }.map {
                 if (it.startsWith("• ${old.name}: ")) messages.firstOrNull() ?: it else it
@@ -600,7 +593,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         val last = expected ?: return
         val next = revised ?: return
         val current = programDao.getAllExercises().firstOrNull { it.id == last.id } ?: return
-        if (current.sameProgress(last) && next != last) {
+        if ((current.sameProgress(last) || legacy?.let { current.sameProgress(it) } == true) && !current.sameProgress(next)) {
             val changed = current.takeProgress(next)
             programDao.updateExercise(changed)
             syncShared(listOf(changed))
@@ -628,7 +621,7 @@ class WorkoutRepository(private val db: AppDatabase) {
      */
     suspend fun deleteSession(sessionId: Long): Boolean = db.withTransaction {
         val session = sessionDao.getSession(sessionId) ?: return@withTransaction false
-        val latest = sessionDao.getAllSessions().filter { it.finishedAt != null && it.roundNumber > 0 }.maxByOrNull { it.finishedAt ?: 0L }
+        val latest = sessionDao.getAllSessions().filter { it.finishedAt != null }.maxByOrNull { it.finishedAt ?: 0L }
         var rolledBack = false
         val snap = session.rollback?.let { runCatching { BackupJson.decodeRollback(it) }.getOrNull() }
         if (latest?.id == session.id && snap != null) {
@@ -670,7 +663,7 @@ class WorkoutRepository(private val db: AppDatabase) {
 
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
-        logs: List<SetLogEntity>, lines: MutableList<String>,
+        logs: List<SetLogEntity>, lines: MutableList<String>, legacyReserve: Boolean = false,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -726,6 +719,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 } else exLogs.map { SetResult(it.weightKg, it.reps, it.rir) },
                 wasDeload,
                 stageCeilingEligible = ex.stageCeilingEligible,
+                legacyReserve = legacyReserve,
             )
             lines += "• ${ex.name}: ${result.actionLabel()} — ${result.message}"
             // Счётчик разгрузки упражнения: калибровка не считается
@@ -1141,11 +1135,10 @@ class WorkoutRepository(private val db: AppDatabase) {
                     ses.copy(dayName = dn, dayId = dayIdByName[dn])
                 },
             )
-            val diaryIds = data.sessions.filter { it.roundNumber == 0 }.map { it.id }.toSet()
             sessionDao.insertSets(
                 data.sets.map { st ->
                     val name = DefaultTemplate.renamed[st.exerciseName] ?: st.exerciseName
-                    if (st.sessionId in diaryIds) st.copy(exerciseId = null) else st.copy(exerciseId = newIdByName[name], exerciseName = name)
+                    st.copy(exerciseId = newIdByName[name], exerciseName = name)
                 },
             )
             sessionDao.insertSkips(

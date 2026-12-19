@@ -32,7 +32,7 @@ class DiaryProgressionTest {
                 val session = repo.startSession(ex.dayId)
                 repeat(ex.plannedSets) { i ->
                     repo.logSet(SetLogEntity(sessionId = session, exerciseId = ex.id,
-                        exerciseName = ex.name, setIndex = i + 1, weightKg = 0f, reps = reps, rir = 2,
+                        exerciseName = ex.name, setIndex = i + 1, weightKg = 0f, reps = reps, rir = listOf(4, 3, 3, 2)[i],
                         isDeload = false, loggedAt = System.currentTimeMillis() + i))
                 }
                 repo.finishSession(session)
@@ -53,23 +53,6 @@ class DiaryProgressionTest {
             assertEquals(ex.weightStep, dao.getExercise(ex.id)!!.weightKg, 0.001f)
             repo.deleteSet(set)
             assertEquals(0f, dao.getExercise(ex.id)!!.weightKg, 0.001f)
-        } finally {
-            db.close()
-        }
-    }
-
-    @Test fun freeDiaryDoesNotRotateProgramOrMoveCalendar() = runBlocking {
-        val db = database()
-        try {
-            val repo = WorkoutRepository(db)
-            repo.ensureSeeded()
-            val settings = repo.getSettings()
-            repo.saveDiary(listOf(SetLogEntity(sessionId = 0, exerciseId = null, exerciseName = "Пистолетики",
-                setIndex = 1, weightKg = 0f, reps = 10, rir = 2, isDeload = false, loggedAt = 1)), true)
-            assertEquals(settings, repo.getSettings())
-            assertNull(db.sessionDao().getLastAlt())
-            assertTrue(db.sessionDao().getAllSets().single().isDeload)
-            assertNull(db.sessionDao().getActive())
         } finally {
             db.close()
         }

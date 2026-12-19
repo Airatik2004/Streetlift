@@ -5,9 +5,7 @@ import org.junit.Test
 import ru.streetlift.tracker.data.db.*
 import ru.streetlift.tracker.data.repo.reminderTomorrow
 import ru.streetlift.tracker.timer.parseResult
-import ru.streetlift.tracker.ui.history.diaryWeek
 import ru.streetlift.tracker.workout.*
-import java.time.LocalDate
 
 class WorkoutChangesTest {
     private val plan = SessionPlan(0f, 3, 5, 8, 5, 1, 2, false, false)
@@ -63,11 +61,18 @@ class WorkoutChangesTest {
         assertNull(parseResult("8.99", false))
     }
 
-    @Test fun diaryCountsWeeksNotSessions() {
-        val start = LocalDate.of(2026, 12, 19)
-        assertEquals(1, diaryWeek(null, start))
-        assertEquals(4, diaryWeek(start, start.plusDays(27)))
-        assertEquals(5, diaryWeek(start, start.plusDays(28)))
-        assertEquals(1, diaryWeek(start, start.plusDays(35)))
+    @Test fun reserveDependsOnOrderAndRange() {
+        fun decision(config: ExerciseConfig, vararg reserve: Int) = ProgressionEngine.computeNext(
+            config, PlanState(0f, reserve.size, config.maxReps),
+            reserve.map { SetResult(0f, config.maxReps, it) }, false,
+        ).decision
+        val low = ExerciseConfig(3, 3, 5, 8, 1, 2, 1.25f)
+        val high = ExerciseConfig(4, 4, 15, 20, 2, 2, 1.25f)
+        assertEquals(Decision.INCREASE_WEIGHT, decision(low, 2, 2, 2))
+        assertEquals(Decision.HOLD, decision(high, 2, 2, 2, 2))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(high, 4, 3, 3, 2))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(high, 3, 3, 3, 2))
+        assertEquals(Decision.HOLD, decision(high, 2, 3, 3, 4))
+        assertEquals(Decision.HOLD, decision(high, 4, 3, 3, 1))
     }
 }

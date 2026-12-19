@@ -201,6 +201,7 @@ fun jumpPlan(state: Jumps.State?, base: SessionPlan): SessionPlan {
     val (sets, reps, s) = Jumps.plan(state, base.isDeload || state.deloadNext)
     return base.copy(
         weightKg = s.weightKg, sets = sets, repsMin = reps, repsMax = reps, targetReps = reps,
-        rirMin = 2, rirMax = 2, heightCm = s.heightCm, isDeload = base.isDeload || state.deloadNext, isEmergencyDeload = false,
+        rirMin = 2, rirMax = 2, heightCm = s.heightCm, isDeload = base.isDeload || state.deloadNext,
+        isEmergencyDeload = base.isEmergencyDeload || (state.deloadNext && !base.isDeload),
     )
 }

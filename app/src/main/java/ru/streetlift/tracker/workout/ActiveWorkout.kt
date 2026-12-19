@@ -31,6 +31,7 @@ object ActiveWorkout {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
+    private var autoStartTimer = true
 
     private val _sessionId = MutableStateFlow<Long?>(null)
     val sessionId: StateFlow<Long?> = _sessionId.asStateFlow()
@@ -82,6 +83,7 @@ object ActiveWorkout {
                 .filter { it.activeInSlot(session.effectiveAltSlot) }
             // Подводка: у пиковых/фоновых свой план, часть упражнений пропускается
             val st = repo.getSettings()
+            autoStartTimer = st.autoStartTimer
             val bodyWeight = st.bodyWeightKg
             val phase = session.peakPhase?.let { runCatching { PeakPhase.valueOf(it) }.getOrNull() } ?: PeakPhase.NONE
             val peakIds = session.peakIds?.split(',')?.mapNotNull { it.trim().toLongOrNull() }?.toSet().orEmpty()
@@ -124,12 +126,12 @@ object ActiveWorkout {
         }
     }
 
-    /** Тренировка завершена или отменена. */
     private fun resetHold() {
         val stopwatch = ru.streetlift.tracker.timer.Stopwatch
         if (stopwatch.state.value.owner == "hold") stopwatch.reset()
     }
 
+    /** Тренировка завершена или отменена. */
     fun end() {
         resetHold()
         job?.cancel()
@@ -185,7 +187,7 @@ object ActiveWorkout {
             )
             prefill.update { it - r.stepKey }
             draft = null
-            r.restAfterCurrent()?.let { seconds ->
+            if (autoStartTimer) r.restAfterCurrent()?.let { seconds ->
                 TimerActions.start(app, seconds * 1000L, owner = owner(r.session.id))
             }
         }

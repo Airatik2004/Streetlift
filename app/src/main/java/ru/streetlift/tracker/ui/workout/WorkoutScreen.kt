@@ -141,7 +141,7 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
     // Черновик ввода текущего подхода (сбрасывается при смене подхода)
     var weight by remember(ui.stepKey) { mutableFloatStateOf(ui.defaultWeight) }
     var reps by remember(ui.stepKey) { mutableIntStateOf(ui.defaultReps) }
-    var rir by remember(ui.stepKey) { mutableIntStateOf(ui.defaultRir) }
+    var rir by remember(ui.stepKey, ui.defaultRir) { mutableIntStateOf(ui.defaultRir) }
     var height by remember(ui.stepKey) { mutableIntStateOf(ui.defaultHeight) }
     // То, что стоит в полях, нужно и кнопке «Следующий» в уведомлении
     LaunchedEffect(ui.stepKey, weight, reps, rir, height, ui.currentStage) {
@@ -215,6 +215,16 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
                         onStage = { vm.setStage(cur.exercise.id, it) },
                     )
                 }
+            }
+        }
+
+        // Подводка не меняет рабочую прогрессию. Фон после последнего целевого подхода можно пропустить.
+        if (ui.peakTitle != null && cur != null && !cur.plan.isPeakTarget &&
+            ui.blocks.any { it.plan.isPeakTarget } &&
+            ui.blocks.all { if (it.plan.isPeakTarget) it.doneCount >= it.plannedCount else it.logs.isEmpty() }
+        ) {
+            TextButton(onClick = { confirmFinish = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Завершить без дополнительных упражнений")
             }
         }
 
@@ -293,7 +303,9 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
         val left = ui.plannedSets - ui.doneSets
         ConfirmDialog(
             title = "Завершить тренировку?",
-            text = if (left > 0) {
+            text = if (ui.peakTitle != null) {
+                "Осталось подходов: $left. Результаты сохранятся, рабочий план не изменится."
+            } else if (left > 0) {
                 "Осталось подходов: $left. Подходов меньше плана — вес не вырастет, и это засчитается как утомление."
             } else {
                 "План на следующий цикл будет пересчитан."
@@ -563,7 +575,7 @@ private fun WorkPanel(
 }
 
 /**
- * Секундомер подхода для статики: задержка старта и пики — из настроек секундомера вкладки «Таймер».
+ * Секундомер подхода для статики: задержка старта и пики — из настроек секундомера вкладки «Время».
  * На отметках [marks] — длинный сигнал с вибрацией. «Стоп» подставляет секунды в результат;
  * после сигнала [cap] — ровно цель (время на подход к телефону не считается). Экран не гаснет.
  */

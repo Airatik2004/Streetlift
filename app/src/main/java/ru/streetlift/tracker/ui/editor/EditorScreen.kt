@@ -351,7 +351,7 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                             ordered.forEach { e ->
                                 // Во втором цикле упражнение, которое было и в первом, показываем «на цикл вперёд»
                                 val ahead = block == 1 && e.activeInSlot(slot0)
-                                ExerciseRow(e, s, block, ahead, preview[e.id]) { editExercise = e }
+                                ExerciseRow(e, s, ahead, preview[e.id]) { editExercise = e }
                             }
                         }
                     }
@@ -732,7 +732,7 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             if (e.mode == ExerciseMode.CALIBRATION) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
-            else if (e.emergencyDeloadNext && !en.isDeload) Tag("Разгрузка", ru.streetlift.tracker.ui.theme.WarnOrange)
+            else if (e.emergencyDeloadNext && !e.plannedDeload(en.deloadEvery, en.isDeload)) Tag("Разгрузка", ru.streetlift.tracker.ui.theme.WarnOrange)
             else if (en.isDeload || e.plannedDeload(en.deloadEvery, false)) Tag("Разгрузка", ru.streetlift.tracker.ui.theme.DeloadGreen)
         }
         Text(
@@ -744,7 +744,7 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
         e.leverageStage?.let { Text("Стадия: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (e.mode != ExerciseMode.CALIBRATION) {
             Text(
-                if (e.isJump) "План: ${e.jumpState?.let { ru.streetlift.tracker.domain.Jumps.describe(it) } ?: "высота не задана"}"
+                if (e.isJump) "План: ${e.jumpState?.let { "${it.heightCm} см · ${Fmt.weight(it.weightKg)} × ${it.reps}" } ?: "высота не задана"}"
                 else "План: ${Fmt.weight(e.weightKg)}, ${e.plannedSets} подх., цель ${e.targetReps}+${if (e.isSeconds) " с" else ""}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -754,9 +754,7 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
 }
 
 @Composable
-private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead: Boolean, preview: CycleExercise?, onClick: () -> Unit) {
-    // «Разгрузка на этот цикл» действует только на текущий цикл
-    val forced = s.forcedDeload && block == 0
+private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, preview: CycleExercise?, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -765,7 +763,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead:
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            if (e.mode == ExerciseMode.CALIBRATION && !ahead) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
+            if (preview?.plan?.isCalibration == true && !ahead) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
         }
         if (preview == null) {
             Text("Пропуск на подводке", style = MaterialTheme.typography.bodySmall)
@@ -794,9 +792,9 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead:
             }
         } else if (e.mode != ExerciseMode.CALIBRATION) {
             when {
-                preview?.plan?.isEmergencyDeload == true ->
+                plan.isEmergencyDeload ->
                     Tag("Разгрузка", ru.streetlift.tracker.ui.theme.WarnOrange)
-                forced || e.plannedDeload(s.deloadEvery, false) ->
+                plan.isDeload ->
                     Tag("Разгрузка", ru.streetlift.tracker.ui.theme.DeloadGreen)
                 e.deloadDue(s.deloadEvery) && e.skipPlannedDeload == true ->
                     Tag("Без разгрузки", ru.streetlift.tracker.ui.theme.DeloadGreen)
@@ -808,7 +806,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, block: Int, ahead:
         if (e.mode != ExerciseMode.CALIBRATION) {
             Text(
                 (if (plan.isPeakTarget) "На пике · ${Fmt.weight(plan.weightKg)}" else if (e.isJump) "Сейчас: ${e.jumpState?.let { ru.streetlift.tracker.domain.Jumps.describe(it) } ?: "высота не задана"}"
-                else "Сейчас: ${Fmt.weight(e.weightKg)}, ${e.plannedSets} подх., цель ${e.targetReps}+${if (e.isSeconds) " с" else ""}") +
+                else "${Fmt.weight(plan.weightKg)} · цель ${plan.targetReps}+${if (e.isSeconds) " с" else ""}") +
                     (if (e.altSlot != null) " · через цикл" else ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
@@ -831,8 +829,10 @@ private fun cyclePreview(
     )
     val ids = session.peakIds?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
     val plans = exercises.mapNotNull { e ->
-        val due = current && phase == PeakPhase.NONE && e.plannedDeload(s.deloadEvery, session.isDeload)
-        val plan = Peaking.resolve(e.toConfig(), e.toState(), e.type, due, phase,
+        val due = phase == PeakPhase.NONE && if (current) e.plannedDeload(s.deloadEvery, session.isDeload)
+            else e.mode == ExerciseMode.ACTIVE && !s.forcedDeload && e.cycleNo == s.deloadEvery - 1
+        val state = if (current) e.toState() else e.toState().copy(emergencyDeloadNext = false)
+        val plan = Peaking.resolve(e.toConfig(), state, e.type, due, phase,
             e.id in ids, s.bodyWeightKg, s.compTarget(e.id, e.name)) ?: return@mapNotNull null
         val supported = if (s.endurance && !e.isJump) ru.streetlift.tracker.domain.RunPlan.support(plan) else plan
         val ready = if (e.isJump && session.readiness == 1) supported

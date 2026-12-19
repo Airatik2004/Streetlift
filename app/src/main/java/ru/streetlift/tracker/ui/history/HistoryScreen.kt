@@ -330,7 +330,19 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (s.isDeload) Tag("Разгрузка", DeloadGreen)
+                            if (s.isDeload || entry.byExercise.any { (_, logs) -> logs.any { it.isDeload } }) {
+                                val emergency = remember(entry) {
+                                    !s.isDeload && s.rollback?.let { raw ->
+                                        runCatching {
+                                            val snap = ru.streetlift.tracker.data.backup.BackupJson.decodeRollback(raw)
+                                            snap.exercises.any { ex -> ex.emergencyDeloadNext &&
+                                                !ex.plannedDeload(snap.settings.deloadEvery, false) &&
+                                                entry.byExercise.any { (_, logs) -> logs.any { it.exerciseId == ex.id && it.isDeload } } }
+                                        }.getOrDefault(false)
+                                    } == true
+                                }
+                                Tag("Разгрузка", if (emergency) ru.streetlift.tracker.ui.theme.WarnOrange else DeloadGreen)
+                            }
                             IconButton(onClick = { toDelete = s }) {
                                 Icon(Icons.Filled.Delete, contentDescription = "Удалить", modifier = Modifier.size(20.dp))
                             }
@@ -358,8 +370,8 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
                         }
                         if (isOpen && s.summary.isNotBlank()) {
                             HorizontalDivider()
-                            Text("Решения движка:", style = MaterialTheme.typography.labelLarge)
-                            Text(ru.streetlift.tracker.ui.common.planSummary(s.summary), style = MaterialTheme.typography.bodySmall)
+                            Text("План после тренировки", style = MaterialTheme.typography.labelLarge)
+                            Text(ru.streetlift.tracker.ui.common.planSummary(s.summary, history = true), style = MaterialTheme.typography.bodySmall)
                         } else if (s.summary.isNotBlank()) {
                             Text(
                                 "Нажмите, чтобы увидеть пересчёт плана",
@@ -403,7 +415,9 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
     toDelete?.let { s ->
         ConfirmDialog(
             title = "Удалить тренировку?",
-            text = "${s.dayName}, ${formatDateTime(s.startedAt)}. " + if (s.id == rollbackableId) {
+            text = "${s.dayName}, ${formatDateTime(s.startedAt)}. " + if (s.roundNumber == 0) {
+                "Запись и её подходы удалятся из дневника."
+            } else if (s.id == rollbackableId) {
                 "Это последняя тренировка: день цикла, номер цикла, веса и подходы вернутся к состоянию до неё."
             } else {
                 "Запись удалится только из истории — план цикла не изменится (на неё уже опираются более поздние тренировки)."

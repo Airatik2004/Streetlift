@@ -609,7 +609,8 @@ class WorkoutRepository(private val db: AppDatabase) {
 
     private fun ExerciseEntity.sameProgress(other: ExerciseEntity): Boolean =
         toState() == other.toState() && leverageStage == other.leverageStage &&
-            jumpState == other.jumpState && deloadSessions == other.deloadSessions
+            jumpState == other.jumpState && deloadSessions == other.deloadSessions &&
+            skipPlannedDeload == other.skipPlannedDeload
 
     private fun ExerciseEntity.takeProgress(other: ExerciseEntity): ExerciseEntity {
         val base = withState(other.toState()).copy(
@@ -637,6 +638,8 @@ class WorkoutRepository(private val db: AppDatabase) {
                     currentDayIndex = snap.settings.currentDayIndex,
                     cycleInMeso = snap.settings.cycleInMeso,
                     completedRounds = snap.settings.completedRounds,
+                    mesoIndex = snap.settings.mesoIndex,
+                    manualDay = snap.settings.manualDay,
                     deloadOverride = snap.settings.deloadOverride,
                     nextWorkoutEpochDay = snap.settings.nextWorkoutEpochDay,
                     undoDayIndex = null, undoCycleInMeso = null, undoCompletedRounds = null,
@@ -645,7 +648,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             )
             val now = programDao.getAllExercises().associateBy { it.id }
             val restored = snap.exercises.mapNotNull { old ->
-                now[old.id]?.withState(old.toState())?.copy(leverageStage = old.leverageStage)
+                now[old.id]?.takeProgress(old)
             }
             if (restored.isNotEmpty()) {
                 programDao.updateExercises(restored)
@@ -687,7 +690,19 @@ class WorkoutRepository(private val db: AppDatabase) {
                     if (jl.isEmpty()) st to "прыжков нет — калибровка на следующей"
                     else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
                 } else ru.streetlift.tracker.domain.Jumps.next(st, jl, wasDeload).let { it.state to it.message }
-                lines += "• ${ex.name}: $msg"
+                val action = when {
+                    newState == null || jl.isEmpty() -> "Держим"
+                    st == null -> "Начинаем рабочие подходы"
+                    newState.deloadNext -> "Разгрузка"
+                    newState.heightCm > st.heightCm -> "Увеличиваем высоту"
+                    newState.heightCm < st.heightCm -> "Уменьшаем высоту"
+                    newState.weightKg > st.weightKg -> "Увеличиваем вес"
+                    newState.weightKg < st.weightKg -> "Уменьшаем вес"
+                    newState.reps > st.reps -> "Увеличиваем повторы"
+                    newState.reps < st.reps -> "Уменьшаем повторы"
+                    else -> "Держим"
+                }
+                lines += "• ${ex.name}: $action — $msg"
                 val worked = exLogs.isNotEmpty() && ex.mode == ExerciseMode.ACTIVE
                 var sessions = ex.deloadSessions
                 if (worked) {

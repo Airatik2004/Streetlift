@@ -57,6 +57,7 @@ private fun weightLabel(w: Float) = if (w == 0f) "Свой вес" else Fmt.weig
 internal fun HistoryFilters(all: List<HistoryRow>, f: HistoryFilter, count: Int, change: (HistoryFilter) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val summary = buildList {
+        if (f.kind != "Все") add(f.kind)
         f.from?.let { add("с " + it.format(dateFormat)) }
         f.until?.let { add("по " + it.format(dateFormat)) }
         f.day?.let { add(it) }
@@ -67,18 +68,18 @@ internal fun HistoryFilters(all: List<HistoryRow>, f: HistoryFilter, count: Int,
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = { open = !open }, modifier = Modifier.weight(1f)) {
-                Text(if (open) "Скрыть фильтры" else "Фильтры" + if (summary.isEmpty()) "" else " (${summary.size})")
+                Text(if (open) "Скрыть фильтр" else "Фильтр" + if (summary.isEmpty()) "" else " (${summary.size})")
             }
             if (f != HistoryFilter()) TextButton(onClick = { change(HistoryFilter()) }) { Text("Сбросить") }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Все", "Тренировки", "Разгрузки", "Пик", "Пропуски").forEach { kind ->
-                FilterChip(selected = f.kind == kind, onClick = {
-                    change((if (kind == "Пропуски") f.clearExercise() else f).copy(kind = kind))
-                }, label = { Text(kind) })
-            }
-        }
         if (open) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Все", "Тренировки", "Разгрузки", "Пик", "Пропуски").forEach { kind ->
+                    FilterChip(selected = f.kind == kind, onClick = {
+                        change((if (kind == "Пропуски") f.clearExercise() else f).copy(kind = kind))
+                    }, label = { Text(kind) })
+                }
+            }
             val days = remember(all) { all.map { it.dayTitle }.distinct().sorted() }
             val logs = remember(all, f.day) {
                 all.filter { f.day == null || f.day == it.dayTitle }

@@ -62,7 +62,22 @@ class WorkoutChangesTest {
             assertTrue(p.rirSummary(seconds).endsWith("→ 0"))
             assertTrue(p.rirForSet(2, 3, seconds) > 0)
         }
-        assertEquals("RIR 2 → 2 → 0", plan.rirSummary(false))
+        assertEquals("RIR 2 → 1 → 0", plan.rirSummary(false))
+    }
+
+    @Test fun reserveDeclinesEvenlyToZero() {
+        val high = plan.copy(repsMin = 15, repsMax = 20, rirMin = 2, rirMax = 2)
+        assertEquals("RIR 4 → 3 → 2 → 1 → 0", high.copy(sets = 5).rirSummary(false))
+        assertEquals("RIR 2 → 1 → 0", high.rirSummary(true))
+        assertEquals("RIR 3 → 2 → 1 → 0", high.copy(sets = 4, isDeload = true, rirMin = 3).rirSummary(false))
+        for (count in 2..15) for (p in listOf(plan, high)) {
+            val targets = (1..count).map { p.rirForSet(it, count) }
+            assertEquals(1, targets.count { it == 0 })
+            assertEquals(0, targets.last())
+            val drops = targets.zipWithNext { a, b -> a - b }
+            assertTrue(drops.all { it >= 0 })
+            assertTrue(drops.maxOrNull()!! - drops.minOrNull()!! <= 1)
+        }
     }
 
     @Test fun bothSidesUseActualSetCount() {
@@ -78,7 +93,7 @@ class WorkoutChangesTest {
 
     @Test fun reserveAndStaticInput() {
         val high = plan.copy(repsMin = 15, repsMax = 20, rirMin = 2, rirMax = 2)
-        assertEquals(listOf(4, 3, 3, 0), (1..4).map { high.rirForSet(it, 4) })
+        assertEquals(listOf(4, 3, 1, 0), (1..4).map { high.rirForSet(it, 4) })
         assertEquals(2, high.rirForSet(1, 4, seconds = true))
         assertEquals(0, plan.rirForSet(3, 3))
         assertEquals(8, parseResult("8,99", true))
@@ -98,9 +113,9 @@ class WorkoutChangesTest {
         assertEquals(Decision.INCREASE_WEIGHT, decision(high, 4, 3, 3, 2))
         assertEquals(Decision.INCREASE_WEIGHT, decision(high, 3, 3, 3, 2))
         assertEquals(Decision.HOLD, decision(high, 2, 3, 3, 4))
-        assertEquals(Decision.INCREASE_WEIGHT, decision(high, 4, 3, 3, 0))
-        assertEquals(Decision.INCREASE_WEIGHT, decision(low, 2, 2, 0))
-        assertEquals(Decision.INCREASE_WEIGHT, decision(low.copy(isSeconds = true), 1, 1, 0))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(high, 4, 3, 1, 0))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(low, 2, 1, 0))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(low.copy(isSeconds = true, targetRirMin = 2), 2, 1, 0))
         assertEquals(Decision.HOLD, decision(low, 2, 0, 0))
         assertEquals(Decision.REDUCE_VOLUME, decision(low, 0, 0, 0))
     }
@@ -114,5 +129,6 @@ class WorkoutChangesTest {
         assertEquals(Decision.INCREASE_WEIGHT, decision(ReserveRule.UNIFORM, 1))
         assertEquals(Decision.HOLD, decision(ReserveRule.BY_SET, 1))
         assertEquals(Decision.HOLD, decision(ReserveRule.FINAL_FAILURE, 0))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(ReserveRule.LINEAR, 0))
     }
 }

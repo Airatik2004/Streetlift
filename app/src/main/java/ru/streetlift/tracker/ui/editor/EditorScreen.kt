@@ -384,7 +384,7 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                         Column(Modifier.weight(1f)) {
                             Text("Разгрузка на этот цикл", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "все упражнения: вес 100%, подходы −50% (мин. 2), RIR 3–4 → 0",
+                                "все упражнения: вес 100%, подходы −50% (мин. 2), RIR от 3 до 0",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -509,7 +509,7 @@ private fun CalibrationDialog(
                     Column(Modifier.weight(1f)) {
                         Text("Разгрузка на следующей тренировке", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "только это упражнение: подходы −50%, RIR 3–4 → 0",
+                            "только это упражнение: подходы −50%, RIR от 3 до 0",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -737,7 +737,7 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
         }
         Text(
             "${Fmt.range(e.minSets, e.maxSets)} × ${Fmt.range(e.effMinReps, e.effMaxReps)}${if (e.isSeconds) " с" else ""} · " +
-                "${Fmt.rir(e.targetRirMin, e.targetRirMax)} → 0",
+                "${Fmt.rir(e.targetRirMin, e.targetRirMax)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

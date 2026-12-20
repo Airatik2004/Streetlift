@@ -45,6 +45,8 @@ import ru.streetlift.tracker.data.db.StageEntity
 import ru.streetlift.tracker.data.repo.WorkoutRepository
 import ru.streetlift.tracker.domain.ExerciseMode
 import ru.streetlift.tracker.domain.Fmt
+import ru.streetlift.tracker.domain.ProgressionEngine
+import ru.streetlift.tracker.domain.rirSummary
 import ru.streetlift.tracker.ui.common.StagePicker
 import ru.streetlift.tracker.ui.common.parseSignedFloat
 
@@ -103,7 +105,7 @@ fun SetupScreen(repo: WorkoutRepository) {
                 Text(
                     "Для каждого упражнения выберите известный рабочий вес кнопками −/+ (отягощение, свой вес или резины) " +
                         "или включите «Подобрать на тренировке» — тогда первый цикл пройдёт в режиме калибровки: " +
-                        "вы подберёте вес за три подхода. Первые два с запасом 2, последний до технического отказа.",
+                        "вы подберёте вес за три подхода. Запас по подходам 2 → 1 → 0, последний до технического отказа.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -112,12 +114,18 @@ fun SetupScreen(repo: WorkoutRepository) {
 
         items(ordered, key = { it.id }) { e ->
             val d = drafts[e.id] ?: return@items
+            val initial = e.copy(
+                mode = if (d.calibrate) ExerciseMode.CALIBRATION else ExerciseMode.ACTIVE,
+                plannedSets = e.minSets, emergencyDeloadNext = false, repShift = 0,
+            )
+            val base = ProgressionEngine.sessionPlan(initial.toConfig(), initial.toState(), false)
+            val plan = if (e.isJump) base.copy(heightCm = d.height) else base
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(dayNames[e.dayId].orEmpty(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Text(e.name, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${Fmt.range(e.minSets, e.maxSets)} × ${Fmt.range(e.minReps, e.maxReps)} · ${Fmt.rir(e.targetRirMin, e.targetRirMax)} → 0",
+                        "${Fmt.range(e.minSets, e.maxSets)} × ${Fmt.range(e.minReps, e.maxReps)} · ${plan.rirSummary(e.isSeconds)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

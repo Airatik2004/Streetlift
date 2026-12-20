@@ -32,7 +32,7 @@ class DiaryProgressionTest {
                 val session = repo.startSession(ex.dayId)
                 repeat(ex.plannedSets) { i ->
                     repo.logSet(SetLogEntity(sessionId = session, exerciseId = ex.id,
-                        exerciseName = ex.name, setIndex = i + 1, weightKg = 0f, reps = reps, rir = listOf(4, 3, 3, 2)[i],
+                        exerciseName = ex.name, setIndex = i + 1, weightKg = 0f, reps = reps, rir = listOf(4, 3, 1, 0)[i],
                         isDeload = false, loggedAt = System.currentTimeMillis() + i))
                 }
                 repo.finishSession(session)

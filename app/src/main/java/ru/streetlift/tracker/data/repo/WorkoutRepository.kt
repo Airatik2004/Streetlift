@@ -575,7 +575,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             val originalLogs = if (session.id == edited.id) before else logs
             val messages = mutableListOf<String>()
             val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
-            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET).map { rule ->
+            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE).map { rule ->
                 progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
             }
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
@@ -665,7 +665,7 @@ class WorkoutRepository(private val db: AppDatabase) {
 
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
-        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.FINAL_FAILURE,
+        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.LINEAR,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->

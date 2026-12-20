@@ -89,32 +89,32 @@ data class SessionPlan(
 )
 
 /** Старые правила нужны только для сверки плана при редактировании истории. */
-enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE }
+enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE, LINEAR }
 
-private fun SessionPlan.fixedReserve(seconds: Boolean) =
-    seconds || isCalibration || isDeload || peakPhase != PeakPhase.NONE || heightCm != null
+private fun SessionPlan.startingReserve(seconds: Boolean): Int =
+    if (seconds || isCalibration || isDeload || peakPhase != PeakPhase.NONE || heightCm != null) rirMin
+    else maxOf(rirMax, rirMin + if (repsMin >= 15) 2 else 1).coerceAtMost(5)
 
-/** Цель последнего подхода — технический отказ. Факт вводится отдельно. */
-fun SessionPlan.rirForSet(number: Int, count: Int, seconds: Boolean = false): Int =
-    if (number >= count) 0 else reserveBeforeFailure(number, count, seconds)
-
-private fun SessionPlan.reserveBeforeFailure(number: Int, count: Int, seconds: Boolean): Int {
-    if (count <= 1 || fixedReserve(seconds)) return rirMin
-    val start = maxOf(rirMax, rirMin + if (repsMin >= 15) 2 else 1).coerceAtMost(5)
-    return rirMin + ((start - rirMin) * (count - number).coerceIn(0, count - 1).toFloat() / (count - 1)).roundToInt()
+/** Снижаем запас линейно до технического отказа. Ноль оставляем только на конец. */
+fun SessionPlan.rirForSet(number: Int, count: Int, seconds: Boolean = false): Int {
+    if (count <= 1 || number >= count) return 0
+    val remaining = (count - number).coerceIn(1, count - 1)
+    return (startingReserve(seconds) * remaining.toFloat() / (count - 1)).roundToInt().coerceIn(1, 5)
 }
 
-fun SessionPlan.rirLabel(number: Int, count: Int, seconds: Boolean): String = when {
-    number >= count -> if (seconds) "RIR 0 · до потери формы" else "RIR 0 · отказ"
-    fixedReserve(seconds) -> Fmt.rir(rirMin, rirMax)
-    else -> "RIR ${Fmt.rirValue(rirForSet(number, count))}"
+private fun SessionPlan.previousReserve(number: Int, count: Int): Int {
+    if (count <= 1) return rirMin
+    return rirMin + ((startingReserve(false) - rirMin) * (count - number).toFloat() / (count - 1)).roundToInt()
 }
 
-fun SessionPlan.rirSummary(seconds: Boolean): String = when {
-    sets <= 1 -> rirLabel(1, 1, seconds)
-    fixedReserve(seconds) -> "${Fmt.rir(rirMin, rirMax)} → 0"
-    else -> (1..sets).joinToString(" → ", prefix = "RIR ") { Fmt.rirValue(rirForSet(it, sets)) }
-}
+fun SessionPlan.rirLabel(number: Int, count: Int, seconds: Boolean): String =
+    if (number >= count) {
+        if (seconds) "RIR 0 · до потери формы" else "RIR 0 · отказ"
+    } else "RIR ${Fmt.rirValue(rirForSet(number, count, seconds))}"
+
+fun SessionPlan.rirSummary(seconds: Boolean): String =
+    if (sets <= 1) rirLabel(1, 1, seconds)
+    else (1..sets).joinToString(" → ", prefix = "RIR ") { Fmt.rirValue(rirForSet(it, sets, seconds)) }
 
 data class CycleState(
     /** Позиция следующего дня в цикле (0-based). */
@@ -131,7 +131,7 @@ object ProgressionEngine {
     const val DELOAD_RIR_MIN = 3
     const val DELOAD_RIR_MAX = 4
 
-    /** Калибровка: 3 рабочих подхода, запас 2 до последнего подхода. */
+    /** Калибровка: 3 рабочих подхода, запас 2 → 1 → 0. */
     const val CALIBRATION_SETS = 3
     /** Тренировок подряд без роста суммы повторов на одном весе — плато. */
     const val PLATEAU_ROUNDS = 3
@@ -231,7 +231,7 @@ object ProgressionEngine {
         /** Есть стадии, текущая не финальная и вес ≥ 0 — вес не растёт, подсказываем сменить стадию. */
         stageCeilingEligible: Boolean = false,
         // Для проверки состояния старого плана при правке истории.
-        reserveRule: ReserveRule = ReserveRule.FINAL_FAILURE,
+        reserveRule: ReserveRule = ReserveRule.LINEAR,
     ): ProgressionResult {
         if (sets.isEmpty()) {
             return ProgressionResult(state, Decision.NOT_PERFORMED, false, "не выполнялось — план без изменений")
@@ -257,20 +257,29 @@ object ProgressionEngine {
         val planned = state.plannedSets.coerceAtLeast(1)
         val minAchieved = sets.minOf { it.reps }
         // Финальный отказ не является признаком утомления. Повторы учитываем во всех подходах.
-        val checked = if (reserveRule == ReserveRule.FINAL_FAILURE) sets.dropLast(1) else sets
+        val linear = reserveRule == ReserveRule.LINEAR
+        val finalFailure = linear || reserveRule == ReserveRule.FINAL_FAILURE
+        val checked = if (finalFailure) sets.dropLast(1) else sets
         val zeroRir = checked.count { it.rir == 0 }
         val avgRir = checked.map { it.rir }.average()
         val belowMin = sets.any { it.reps < config.minReps }
         val fatigue = belowMin || (zeroRir >= 2 && config.targetRirMin > 0)
         // Считаем недобор по каждому подходу. Лишний запас в конце не скрывает
         // слишком тяжёлый старт. Допускаем суммарную погрешность в один повтор.
-        val bySet = reserveRule != ReserveRule.UNIFORM && !config.isSeconds && config.targetRirMin > 0
+        val bySet = config.targetRirMin > 0 && (linear || (reserveRule != ReserveRule.UNIFORM && !config.isSeconds))
         val target = sessionPlan(config, state, false)
-        val count = if (reserveRule == ReserveRule.FINAL_FAILURE) sets.size else max(planned, sets.size)
-        val shortfall = if (bySet) checked.indices.sumOf { i ->
-            (target.reserveBeforeFailure(i + 1, count, config.isSeconds) - checked[i].rir).coerceAtLeast(0)
-        } else 0
-        val reserveOk = shortfall <= 1 && checked.all { it.rir >= config.targetRirMin }
+        val count = if (finalFailure) sets.size else max(planned, sets.size)
+        val goals = checked.indices.map { i ->
+            when {
+                !bySet -> config.targetRirMin
+                linear -> target.rirForSet(i + 1, count, config.isSeconds)
+                else -> target.previousReserve(i + 1, count)
+            }
+        }
+        val shortfall = if (bySet) checked.indices.sumOf { i -> (goals[i] - checked[i].rir).coerceAtLeast(0) } else 0
+        val reserveOk = shortfall <= 1 && checked.indices.all { i ->
+            checked[i].rir >= minOf(config.targetRirMin, goals[i])
+        }
         val reachedTop = sets.size >= planned && sets.all { it.reps >= config.maxReps }
         val allMax = reachedTop && reserveOk
 
@@ -422,7 +431,7 @@ object ProgressionEngine {
                 )
                 decision = if (newSets > planned) Decision.ADD_VOLUME else Decision.HOLD
                 msg = if (reachedTop && !reserveOk && bySet) {
-                    val targets = (1..count).joinToString(" → ") { target.rirForSet(it, count).toString() }
+                    val targets = (1..count).joinToString(" → ") { target.rirForSet(it, count, config.isSeconds).toString() }
                     "вес ${Fmt.weight(work)} сохранён, целевой RIR по подходам $targets"
                 } else if (reduced) {
                     "подходов меньше плана (${sets.size} из $planned) — объём не растёт, держим ${Fmt.weight(work)}"

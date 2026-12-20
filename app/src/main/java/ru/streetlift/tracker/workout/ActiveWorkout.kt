@@ -19,6 +19,7 @@ import ru.streetlift.tracker.domain.Peaking
 import ru.streetlift.tracker.domain.Priority
 import ru.streetlift.tracker.domain.ProgramOrder
 import ru.streetlift.tracker.domain.ProgressionEngine
+import ru.streetlift.tracker.domain.rirForSet
 import ru.streetlift.tracker.timer.RestTimer
 import ru.streetlift.tracker.timer.TimerActions
 import ru.streetlift.tracker.timer.TimerService
@@ -161,7 +162,8 @@ object ActiveWorkout {
         val cur = r.current ?: return
         resetHold()
         val d = if (byPlan) {
-            Draft(cur.plan.weightKg, cur.plan.targetReps, r.defaults.rir, r.defaults.stage, cur.plan.heightCm)
+            val targetRir = cur.plan.rirForSet(r.setNumber, cur.plannedCount, cur.exercise.isSeconds)
+            Draft(cur.plan.weightKg, cur.plan.targetReps, targetRir, r.defaults.stage, cur.plan.heightCm)
         } else {
             draft?.takeIf { draftKey == r.stepKey } ?: r.defaults
         }

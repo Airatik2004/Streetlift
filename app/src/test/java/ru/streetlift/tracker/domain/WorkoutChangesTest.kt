@@ -44,18 +44,43 @@ class WorkoutChangesTest {
         assertEquals(240, r.restAfterCurrent())
     }
 
-    @Test fun leverTransitionRecognizesAdjacentDynamics() {
+    @Test fun leverTransitionUsesOrdinaryRest() {
         val hold = a.copy(id = 3, name = "Удержание переднего виса", type = ExerciseType.STATIC_HOLD, metric = Metric.SECONDS)
-        assertEquals(300, WorkoutPlanner.restBetween(a, hold, plan, false))
-        assertEquals(240, WorkoutPlanner.restBetween(b, hold, plan, false))
-        assertEquals(180, WorkoutPlanner.restBetween(hold, hold, plan, false))
+        val r = WorkoutPlanner.compute(day, listOf(a, hold), mapOf(1L to plan, 3L to plan),
+            emptyList(), emptyMap(), emptyMap(), false)
+        assertEquals(listOf(240, 240, 240, 180, 180), r.rows.filterIsInstance<StepRow.Rest>().map { it.seconds })
+    }
+
+    @Test fun lastSetAlwaysHasZeroReserve() {
+        val modes = listOf(plan, plan.copy(isDeload = true, rirMin = 3, rirMax = 4),
+            plan.copy(isCalibration = true, rirMin = 2), plan.copy(heightCm = 60)) +
+            PeakPhase.values().map { plan.copy(peakPhase = it) }
+        for (p in modes) for (seconds in listOf(false, true)) {
+            assertEquals(0, p.rirForSet(1, 1, seconds))
+            assertEquals(0, p.rirForSet(3, 3, seconds))
+            assertTrue(p.rirLabel(3, 3, seconds).contains("RIR 0"))
+            assertTrue(p.rirSummary(seconds).endsWith("→ 0"))
+            assertTrue(p.rirForSet(2, 3, seconds) > 0)
+        }
+        assertEquals("RIR 2 → 2 → 0", plan.rirSummary(false))
+    }
+
+    @Test fun bothSidesUseActualSetCount() {
+        fun state(n: Int, extra: Int) = WorkoutPlanner.compute(day, listOf(a), mapOf(1L to plan),
+            List(n) { log.copy(setIndex = it / 2 + 1, loggedAt = it.toLong()) },
+            mapOf(1L to extra), emptyMap(), false, mapOf(1L to "L"))
+        assertEquals(0, state(4, 0).defaults.rir)
+        assertEquals(0, state(5, 0).defaults.rir)
+        assertTrue(state(4, 1).defaults.rir > 0)
+        assertEquals(0, state(6, 1).defaults.rir)
+        assertEquals(0, state(7, 1).defaults.rir)
     }
 
     @Test fun reserveAndStaticInput() {
         val high = plan.copy(repsMin = 15, repsMax = 20, rirMin = 2, rirMax = 2)
-        assertEquals(listOf(4, 3, 3, 2), (1..4).map { high.rirForSet(it, 4) })
+        assertEquals(listOf(4, 3, 3, 0), (1..4).map { high.rirForSet(it, 4) })
         assertEquals(2, high.rirForSet(1, 4, seconds = true))
-        assertEquals(1, plan.rirForSet(3, 3))
+        assertEquals(0, plan.rirForSet(3, 3))
         assertEquals(8, parseResult("8,99", true))
         assertEquals(8, parseResult("8.99", true))
         assertNull(parseResult("8.99", false))
@@ -73,6 +98,21 @@ class WorkoutChangesTest {
         assertEquals(Decision.INCREASE_WEIGHT, decision(high, 4, 3, 3, 2))
         assertEquals(Decision.INCREASE_WEIGHT, decision(high, 3, 3, 3, 2))
         assertEquals(Decision.HOLD, decision(high, 2, 3, 3, 4))
-        assertEquals(Decision.HOLD, decision(high, 4, 3, 3, 1))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(high, 4, 3, 3, 0))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(low, 2, 2, 0))
+        assertEquals(Decision.INCREASE_WEIGHT, decision(low.copy(isSeconds = true), 1, 1, 0))
+        assertEquals(Decision.HOLD, decision(low, 2, 0, 0))
+        assertEquals(Decision.REDUCE_VOLUME, decision(low, 0, 0, 0))
+    }
+
+    @Test fun previousRulesCanStillIdentifyUneditedPlans() {
+        val config = ExerciseConfig(3, 3, 5, 8, 1, 2, 1.25f)
+        fun decision(rule: ReserveRule, last: Int) = ProgressionEngine.computeNext(
+            config, PlanState(0f, 3, 8), listOf(1, 1, last).map { SetResult(0f, 8, it) },
+            false, reserveRule = rule,
+        ).decision
+        assertEquals(Decision.INCREASE_WEIGHT, decision(ReserveRule.UNIFORM, 1))
+        assertEquals(Decision.HOLD, decision(ReserveRule.BY_SET, 1))
+        assertEquals(Decision.HOLD, decision(ReserveRule.FINAL_FAILURE, 0))
     }
 }

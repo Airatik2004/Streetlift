@@ -27,6 +27,7 @@ import ru.streetlift.tracker.domain.Peaking
 import ru.streetlift.tracker.domain.StageGroups
 import ru.streetlift.tracker.domain.ExerciseType
 import ru.streetlift.tracker.domain.ProgressionEngine
+import ru.streetlift.tracker.domain.ReserveRule
 import ru.streetlift.tracker.domain.SetResult
 import java.time.LocalDate
 import kotlin.math.max
@@ -554,7 +555,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         if (start < 0) return
         var expected: ExerciseEntity? = null
         var revised: ExerciseEntity? = null
-        var legacy: ExerciseEntity? = null
+        var legacy = emptyList<ExerciseEntity>()
         val allLogs = sessionDao.getAllSets().groupBy { it.sessionId }
         val manual = statsDao.getManual()
         val entries = recordEntries(finished.flatMap { allLogs[it.id].orEmpty() }, manual)
@@ -569,13 +570,14 @@ class WorkoutRepository(private val db: AppDatabase) {
             }
             val old = snap.exercises.firstOrNull { it.id == id || (it.shareKey != null && it.shareKey == expected?.shareKey) } ?: continue
             if (!old.activeInSlot(session.effectiveAltSlot)) continue
-            if (expected?.let { !old.sameProgress(it) } == true && legacy?.let { old.sameProgress(it) } != true) return
+            if (expected?.let { !old.sameProgress(it) } == true && legacy.none { old.sameProgress(it) }) return
             val input = revised?.let { old.takeProgress(it) } ?: old
             val originalLogs = if (session.id == edited.id) before else logs
             val messages = mutableListOf<String>()
             val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
-            legacy = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), legacyReserve = true)
-                .singleOrNull() ?: old
+            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET).map { rule ->
+                progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
+            }
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
             val summary = session.summary.lines().filterNot { it.startsWith("Рекорд:") }.map {
                 if (it.startsWith("• ${old.name}: ")) messages.firstOrNull() ?: it else it
@@ -593,7 +595,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         val last = expected ?: return
         val next = revised ?: return
         val current = programDao.getAllExercises().firstOrNull { it.id == last.id } ?: return
-        if ((current.sameProgress(last) || legacy?.let { current.sameProgress(it) } == true) && !current.sameProgress(next)) {
+        if ((current.sameProgress(last) || legacy.any { current.sameProgress(it) }) && !current.sameProgress(next)) {
             val changed = current.takeProgress(next)
             programDao.updateExercise(changed)
             syncShared(listOf(changed))
@@ -663,7 +665,7 @@ class WorkoutRepository(private val db: AppDatabase) {
 
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
-        logs: List<SetLogEntity>, lines: MutableList<String>, legacyReserve: Boolean = false,
+        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.FINAL_FAILURE,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -719,7 +721,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 } else exLogs.map { SetResult(it.weightKg, it.reps, it.rir) },
                 wasDeload,
                 stageCeilingEligible = ex.stageCeilingEligible,
-                legacyReserve = legacyReserve,
+                reserveRule = reserveRule,
             )
             lines += "• ${ex.name}: ${result.actionLabel()} — ${result.message}"
             // Счётчик разгрузки упражнения: калибровка не считается

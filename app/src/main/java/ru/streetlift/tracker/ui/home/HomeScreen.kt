@@ -571,18 +571,18 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
         }
         if (plan.isCalibration) {
             Text(
-                if (e.isJump) "${plan.sets} × ${plan.repsMin} · высота подбирается"
-                else "${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · RIR ${plan.rirMin} · вес подбирается",
+                if (e.isJump) "${plan.sets} × ${plan.repsMin} · высота подбирается · ${plan.rirSummary(e.isSeconds)}"
+                else "${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · ${plan.rirSummary(e.isSeconds)} · вес подбирается",
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                if (e.isSeconds) "Подберите вес/стадию под коридор с запасом 2 с" else "Подберите вес/стадию под коридор с запасом 2 повторения",
+                if (e.isSeconds) "Последнее удержание — до потери формы" else "Последний подход — до технического отказа",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
             Text(
-                if (e.isJump) "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${plan.targetReps}"
+                if (e.isJump) "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${plan.targetReps} · ${plan.rirSummary(e.isSeconds)}"
                 else "${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · ${plan.rirSummary(e.isSeconds)}",
                 style = MaterialTheme.typography.bodyLarge,
             )

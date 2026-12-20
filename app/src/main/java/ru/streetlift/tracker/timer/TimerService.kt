@@ -214,12 +214,13 @@ class TimerService : Service() {
         val cur = r.current ?: return "Откройте приложение, чтобы завершить тренировку"
         val p = cur.plan
         val u = if (cur.exercise.isSeconds) "с" else "повт."
-        if (cur.exercise.isJump) {
-            return if (p.isCalibration) "Калибровка высоты · ${p.targetReps} прыжка"
-            else "${p.heightCm} см · ${Fmt.weight(p.weightKg)} · ${p.targetReps} прыжков"
+        val reserve = p.rirLabel(r.setNumber, cur.plannedCount, cur.exercise.isSeconds)
+        return when {
+            cur.exercise.isJump && p.isCalibration -> "Калибровка высоты · ${p.targetReps} прыжка · $reserve"
+            cur.exercise.isJump -> "${p.heightCm} см · ${Fmt.weight(p.weightKg)} · ${p.targetReps} прыжков · $reserve"
+            p.isCalibration -> "Калибровка · ${Fmt.range(p.repsMin, p.repsMax)} $u · $reserve"
+            else -> "${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · $reserve"
         }
-        return if (p.isCalibration) "Калибровка · ${Fmt.range(p.repsMin, p.repsMax)} $u · RIR ${p.rirMin}"
-        else "${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · ${p.rirLabel(r.setNumber, cur.plannedCount, cur.exercise.isSeconds)}"
     }
 
     private fun buildOngoing(st: RestTimer.State): Notification {

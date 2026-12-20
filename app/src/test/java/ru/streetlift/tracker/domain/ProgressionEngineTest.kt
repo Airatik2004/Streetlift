@@ -39,7 +39,7 @@ class ProgressionEngineTest {
     @Test
     fun maxRepsButNoReserve_doesNotIncreaseWeight() {
         val state = PlanState(weightKg = 0f, plannedSets = 3, targetReps = 8)
-        // один подход с RIR 0 — ниже целевого RIR 1
+        // Первые два подхода на RIR 1 вместо 2 — суммарный недобор больше одного.
         val r = ProgressionEngine.computeNext(heavy, state, sets(0f, 8 to 1, 8 to 1, 8 to 0), false)
         assertTrue(r.decision != Decision.INCREASE_WEIGHT)
         assertEquals(0f, r.state.weightKg, 0.001f)

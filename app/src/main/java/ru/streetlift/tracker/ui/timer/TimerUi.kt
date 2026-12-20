@@ -620,8 +620,6 @@ fun SignalSettingsCard(p: TimerPrefs.Prefs, update: (TimerPrefs.Prefs) -> Unit) 
                 }
                 VolumeControl("Наушники", p.btVolume) { update(p.copy(btVolume = it)) }
                 VolumeControl("Динамик", p.volume) { update(p.copy(volume = it)) }
-                VolumeControl("Короткие сигналы", p.pipLevel) { update(p.copy(pipLevel = it)) }
-                VolumeControl("Финальный сигнал", p.signalLevel) { update(p.copy(signalLevel = it)) }
                 TextButton(onClick = { ru.streetlift.tracker.timer.SignalPlayer.pip(ctx) }) {
                     Text("Проверить короткий сигнал")
                 }

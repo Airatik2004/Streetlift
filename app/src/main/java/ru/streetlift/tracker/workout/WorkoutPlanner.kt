@@ -144,7 +144,7 @@ object WorkoutPlanner {
             if (i > 0) {
                 val prev = byId.getValue(order[i - 1].first)
                 val paired = alternating && prev.exercise.id != id && prev in main && b in main
-                rows += StepRow.Rest(restBetween(prev.exercise, b.exercise, prev.plan, paired))
+                rows += StepRow.Rest(RestRecommender.between(prev.exercise.type, paired, prev.plan).seconds)
             }
             if (current != null && id == current.exercise.id && n == setNumber) {
                 currentRow = if (isResting && rows.lastOrNull() is StepRow.Rest) rows.size - 1 else rows.size
@@ -179,13 +179,6 @@ object WorkoutPlanner {
             resting = isResting,
             side = current?.pendingSide,
         )
-    }
-
-    fun restBetween(from: ExerciseEntity, to: ExerciseEntity, plan: SessionPlan, paired: Boolean): Int {
-        val sameLever = !from.isSeconds && to.isSeconds &&
-            from.stageGroup == ru.streetlift.tracker.domain.StageGroups.LEVER && from.stageGroup == to.stageGroup &&
-            listOf("горизонт", "вис").any { from.name.contains(it, true) && to.name.contains(it, true) }
-        return RestRecommender.between(from.type, paired, plan, sameLever).seconds
     }
 
     /** Последовательно: А1 А2 А3 Б1 Б2… Чередование: А1 Б1 А2 Б2… */

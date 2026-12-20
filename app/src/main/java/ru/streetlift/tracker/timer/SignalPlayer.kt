@@ -20,6 +20,8 @@ import ru.streetlift.tracker.R
  */
 object SignalPlayer {
     private const val TAG = "SignalPlayer"
+    // У встроенного свистка выше средний уровень и заметно больше длительность.
+    private const val WHISTLE_GAIN = 0.55f
     private val active = mutableListOf<MediaPlayer>()
 
     private fun rawUri(ctx: Context, res: Int): Uri =
@@ -114,7 +116,7 @@ object SignalPlayer {
                 mp.setDataSource(app, uri)
                 if (dev != null && Build.VERSION.SDK_INT >= 28) mp.setPreferredDevice(dev)
                 val channel = if (toBt || (dev == null && p.outBt && !p.outSpeaker)) p.btVolume else p.volume
-                val level = if (uri == rawUri(app, R.raw.timer_pip)) p.pipLevel else p.signalLevel
+                val level = if (uri == rawUri(app, R.raw.timer_whistle)) WHISTLE_GAIN else 1f
                 val v = (channel * level).coerceIn(0f, 1f)
                 mp.setVolume(v, v)
                 mp.setOnCompletionListener { done -> release(done) }

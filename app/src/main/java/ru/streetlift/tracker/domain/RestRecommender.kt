@@ -7,10 +7,9 @@ object RestRecommender {
     const val DELOAD_CUT_SECONDS = 30
 
     fun between(
-        type: ExerciseType, alternating: Boolean, plan: SessionPlan, sameLever: Boolean = false,
+        type: ExerciseType, alternating: Boolean, plan: SessionPlan,
     ): RestRecommendation = when {
         plan.isPeakTarget -> RestRecommendation(240, "Пиковые подходы подряд · 4:00")
-        sameLever -> RestRecommendation(300, "Удержание сразу после динамики на том же рычаге · 5:00")
         else -> recommend(type, alternating, plan.isDeload)
     }
 

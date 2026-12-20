@@ -141,26 +141,13 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
     val history by vm.items.collectAsStateWithLifecycle()
     val skips by vm.skips.collectAsStateWithLifecycle()
     val stages by repo.stages.collectAsStateWithLifecycle(initialValue = emptyList())
-    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Все") }
-    androidx.compose.runtime.LaunchedEffect(focusSessionId) {
-        if (focusSessionId != null) { query = ""; filter = "Все" }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(HistoryFilter()) }
+    val allRows = remember(history, skips) {
+        (history.map { HistoryRow(item = it) } + skips.map { HistoryRow(skip = it) }).sortedByDescending { it.at }
     }
-    // Тренировки и пропуски — вместе, по дате
-    val rows = remember(history, skips, query, filter) {
-        val term = query.trim()
-        (history.map { HistoryRow(item = it) } + skips.map { HistoryRow(skip = it) }).filter { row ->
-            val entry = row.item
-            val matches = when (filter) {
-                "Тренировки" -> entry != null
-                "Пропуски" -> row.skip != null
-                "Разгрузки" -> entry?.session?.isDeload == true || entry?.byExercise?.any { (_, sets) -> sets.any { it.isDeload } } == true
-                "Пик" -> entry?.session?.peakPhase != null
-                else -> true
-            }
-            matches && (term.isEmpty() || (entry?.session?.dayName ?: row.skip?.dayName.orEmpty()).contains(term, true) ||
-                entry?.byExercise?.any { it.first.contains(term, true) } == true || formatDateTime(row.at).contains(term, true))
-        }.sortedByDescending { it.at }
+    val filtered = filter != HistoryFilter() && focusSessionId == null
+    val rows = remember(allRows, filter, filtered) {
+        if (filtered) allRows.filter { filter.accepts(it) } else allRows
     }
     val archive by vm.archive.collectAsStateWithLifecycle()
     val rollbackableId by vm.rollbackableId.collectAsStateWithLifecycle()
@@ -175,6 +162,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
     // Переход из графика: раскрыть и прокрутить к нужной тренировке
     androidx.compose.runtime.LaunchedEffect(focusSessionId, rows) {
         val id = focusSessionId ?: return@LaunchedEffect
+        filter = HistoryFilter()
         val pos = rows.indexOfFirst { it.item?.session?.id == id }
         if (pos < 0) return@LaunchedEffect
         expanded = expanded + id
@@ -197,78 +185,69 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "filters") {
-            Column {
-                androidx.compose.material3.OutlinedTextField(
-                    value = query, onValueChange = { query = it }, singleLine = true,
-                    label = { Text("День, упражнение, рычаг или дата") },
-                    trailingIcon = { if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { query = "" }) { Text("Сброс") } },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Все", "Тренировки", "Разгрузки", "Пик", "Пропуски").forEach { option ->
-                        androidx.compose.material3.FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option) })
-                    }
-                }
-            }
+            HistoryFilters(allRows, filter, rows.size) { filter = it }
         }
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Бэкап базы (JSON)", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Цикл, веса, прогресс плана и вся история. Импорт полностью заменяет текущие данные. " +
-                            "Автокопии — в «Загрузки/StreetLift» после каждой тренировки и пробежки, хранятся последние ${ru.streetlift.tracker.data.backup.AutoBackup.KEEP}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { exportLauncher.launch("streetlift-backup-${LocalDate.now()}.json") },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Экспорт")
-                        }
-                        OutlinedButton(
-                            onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Импорт")
-                        }
-                    }
-                }
-            }
-        }
-
-        if (archive.isNotEmpty()) {
+        if (!filtered) {
             item {
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Архив стадий рычага", style = MaterialTheme.typography.titleMedium)
-                        archive.forEach { a ->
-                            Text(
-                                "${a.exerciseName}: ${a.stage} → ${a.newStage ?: "без стадии"}",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Text(
-                                "${formatDateTime(a.archivedAt)} · было ${Fmt.weight(a.weightKg)}, " +
-                                    "${a.plannedSets} подх., цель ${a.targetReps}+, циклов на весе: ${a.roundsAtWeight}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Бэкап базы (JSON)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Цикл, веса, прогресс плана и вся история. Импорт полностью заменяет текущие данные. " +
+                                "Автокопии — в «Загрузки/StreetLift» после каждой тренировки и пробежки, хранятся последние ${ru.streetlift.tracker.data.backup.AutoBackup.KEEP}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { exportLauncher.launch("streetlift-backup-${LocalDate.now()}.json") },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Экспорт")
+                            }
+                            OutlinedButton(
+                                onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Импорт")
+                            }
                         }
                     }
                 }
             }
+
+            if (archive.isNotEmpty()) {
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Архив стадий рычага", style = MaterialTheme.typography.titleMedium)
+                            archive.forEach { a ->
+                                Text(
+                                    "${a.exerciseName}: ${a.stage} → ${a.newStage ?: "без стадии"}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    "${formatDateTime(a.archivedAt)} · было ${Fmt.weight(a.weightKg)}, " +
+                                        "${a.plannedSets} подх., цель ${a.targetReps}+, циклов на весе: ${a.roundsAtWeight}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
         }
 
         if (rows.isEmpty()) {
             item {
                 Text(
-                    if (filter == "Все" && query.isBlank()) "Пока нет завершённых тренировок." else "По этому фильтру записей нет.",
+                    if (!filtered) "Пока нет завершённых тренировок." else "По этому фильтру записей нет.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -323,7 +302,8 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 logs.forEach { log ->
                                     Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        color = if (filter.exercise != null && filter.matchesSet(log))
+                                            MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { editSet = log }),
                                     ) {

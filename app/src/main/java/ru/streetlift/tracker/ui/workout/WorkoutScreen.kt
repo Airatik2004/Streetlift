@@ -139,10 +139,10 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
     if (!ui.loaded) return
 
     // Черновик ввода текущего подхода (сбрасывается при смене подхода)
-    var weight by remember(ui.stepKey) { mutableFloatStateOf(ui.defaultWeight) }
+    var weight by remember(ui.stepKey, ui.defaultWeight) { mutableFloatStateOf(ui.defaultWeight) }
     var reps by remember(ui.stepKey) { mutableIntStateOf(ui.defaultReps) }
     var rir by remember(ui.stepKey, ui.defaultRir) { mutableIntStateOf(ui.defaultRir) }
-    var height by remember(ui.stepKey) { mutableIntStateOf(ui.defaultHeight) }
+    var height by remember(ui.stepKey, ui.defaultHeight) { mutableIntStateOf(ui.defaultHeight) }
     // То, что стоит в полях, нужно и кнопке «Следующий» в уведомлении
     LaunchedEffect(ui.stepKey, weight, reps, rir, height, ui.currentStage) {
         ActiveWorkout.setDraft(ui.stepKey, Draft(weight, reps, rir, ui.currentStage, height))
@@ -404,7 +404,8 @@ private fun RestPanel(timer: RestTimer.State, ui: WorkoutUi) {
     )
     Text(
         if (ru.streetlift.tracker.domain.Power.Lift.byId(cur.exercise.id) != null) "${Fmt.step(cur.plan.weightKg)} кг · ${cur.plan.targetReps} повт. · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}"
-        else if (cur.plan.isCalibration) "Калибровка · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} ${if (cur.exercise.isSeconds) "с" else "повт."} · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}"
+        else if (cur.exercise.isJump) "${cur.plan.heightCm ?: ui.defaultHeight} см · ${Fmt.weight(cur.plan.weightKg)} · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} · цель ${cur.plan.targetReps}+ · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, false)}"
+        else if (cur.plan.isCalibration) "Калибровка · ${Fmt.weight(cur.plan.weightKg)} · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} ${if (cur.exercise.isSeconds) "с" else "повт."} · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}"
         else "${Fmt.weight(cur.plan.weightKg)} · ${Fmt.range(cur.plan.repsMin, cur.plan.repsMax)} ${if (cur.exercise.isSeconds) "с" else "повт."} · ${cur.plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)}",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -430,7 +431,6 @@ private fun WorkPanel(
     val cur = ui.current ?: return
     val plan = cur.plan
     val reserve = plan.rirLabel(ui.currentSetNumber, cur.plannedCount, cur.exercise.isSeconds)
-    val step = cur.exercise.weightStep
     val unit = if (cur.exercise.isSeconds) "с" else "повт."
     var editWeight by remember { mutableStateOf(false) }
     var editReps by remember { mutableStateOf(false) }
@@ -483,9 +483,9 @@ private fun WorkPanel(
                 "Калибровка: ${Fmt.step(plan.weightKg)} кг на ${plan.targetReps} повт. · $reserve"
             ru.streetlift.tracker.domain.Power.Lift.byId(cur.exercise.id) != null ->
                 "${Fmt.step(plan.weightKg)} кг на штанге · ${plan.targetReps} повт. · $reserve"
-            cur.exercise.isJump && plan.isCalibration -> "Калибровка: поставьте максимальную высоту (кратно 15 см), на которую уверенно прыгаете, без веса · $reserve"
-            cur.exercise.isJump -> "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.targetReps} прыжков, чистое приземление · $reserve"
-            plan.isCalibration -> "Калибровка: подберите вес/стадию на ${Fmt.range(plan.repsMin, plan.repsMax)} $unit · $reserve"
+            cur.exercise.isJump && plan.isCalibration -> "Калибровка · $height см · ${Fmt.weight(plan.weightKg)} · ${Fmt.range(plan.repsMin, plan.repsMax)} · цель ${plan.targetReps}+ · $reserve"
+            cur.exercise.isJump -> "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${Fmt.range(plan.repsMin, plan.repsMax)} · цель ${plan.targetReps}+, чистое приземление · $reserve"
+            plan.isCalibration -> "Калибровка · ${Fmt.weight(plan.weightKg)} · ${Fmt.range(plan.repsMin, plan.repsMax)} $unit · цель ${plan.targetReps}+ $unit · $reserve"
             else -> "${Fmt.weight(plan.weightKg)} · ${Fmt.range(plan.repsMin, plan.repsMax)} ${unit} (цель ${plan.targetReps}+) · $reserve"
         },
         style = MaterialTheme.typography.bodyMedium,
@@ -519,16 +519,13 @@ private fun WorkPanel(
             onMinus = { onHeight((height - ru.streetlift.tracker.domain.Jumps.STEP_CM).coerceAtLeast(ru.streetlift.tracker.domain.Jumps.MIN_CM)) },
             onPlus = { onHeight(height + ru.streetlift.tracker.domain.Jumps.STEP_CM) },
         )
-        // Калибровка — только высота; вес — шаг 1,25 до 15 кг
-        if (!cur.plan.isCalibration) {
-            Spacer(Modifier.height(6.dp))
-            Stepper(
-                label = "Вес",
-                value = Fmt.weightValue(weight),
-                onMinus = { onWeight((weight - ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP).coerceAtLeast(0f)) },
-                onPlus = { onWeight((weight + ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP).coerceAtMost(ru.streetlift.tracker.domain.Jumps.MAX_KG)) },
-            )
-        }
+        Spacer(Modifier.height(6.dp))
+        Stepper(
+            label = "Вес",
+            value = Fmt.weightValue(weight),
+            onMinus = { onWeight((weight - ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP).coerceAtLeast(0f)) },
+            onPlus = { onWeight((weight + ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP).coerceAtMost(ru.streetlift.tracker.domain.Jumps.MAX_KG)) },
+        )
     } else {
         ru.streetlift.tracker.ui.common.WeightStepper(
             weight = weight,

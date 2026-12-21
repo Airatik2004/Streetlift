@@ -4,6 +4,9 @@ import ru.streetlift.tracker.data.db.ExerciseEntity
 import ru.streetlift.tracker.data.db.SessionEntity
 import ru.streetlift.tracker.data.db.SetLogEntity
 import ru.streetlift.tracker.domain.rirForSet
+import ru.streetlift.tracker.domain.Jumps
+import ru.streetlift.tracker.domain.Power
+import ru.streetlift.tracker.domain.afterSet
 import ru.streetlift.tracker.domain.RestRecommender
 import ru.streetlift.tracker.domain.SessionPlan
 import kotlin.math.max
@@ -94,6 +97,27 @@ data class PlanResult(
 object WorkoutPlanner {
     const val SIDE_SWITCH_SECONDS = 30
 
+    // План следующего подхода одинаков на экране, в таймере и при записи из уведомления.
+    private fun nextPlan(session: SessionEntity, ex: ExerciseEntity, base: SessionPlan,
+                         logs: List<SetLogEntity>, unilateral: Boolean): SessionPlan {
+        val last = logs.lastOrNull() ?: return base
+        val height = if (ex.isJump) last.heightCm ?: base.heightCm else base.heightCm
+        val pair = if (unilateral) logs.takeLast(2) else listOf(last)
+        if (unilateral && (logs.size % 2 != 0 || pair.first().side == last.side ||
+                pair.first().setIndex != last.setIndex || pair.first().leverageStage != last.leverageStage)) {
+            return base.copy(weightKg = last.weightKg)
+        }
+        val actual = pair.minOf { it.reps }
+        val weight = pair.minOf { it.weightKg }
+        val canRaise = !base.isDeload && !session.isDeload && session.peakPhase == null &&
+            !session.afterPause && session.readiness == 0 && pair.all { it.weightKg == weight }
+        val suggested = if (ex.isJump) Jumps.afterSet(weight, actual, canRaise)
+            else ex.loadScale.afterSet(weight, actual, base.repsMin..base.repsMax, canRaise)
+        val lift = Power.Lift.byId(ex.id)
+        return base.copy(weightKg = if (lift == null) suggested else suggested.coerceAtLeast(lift.bar),
+            heightCm = height)
+    }
+
     fun compute(
         session: SessionEntity,
         exercises: List<ExerciseEntity>,
@@ -105,8 +129,8 @@ object WorkoutPlanner {
         firstSides: Map<Long, String> = emptyMap(),
     ): PlanResult {
         val blocks = exercises.map { ex ->
-            val plan = plans.getValue(ex.id)
             val exLogs = logs.filter { it.exerciseId == ex.id }.sortedBy { it.loggedAt }
+            val plan = nextPlan(session, ex, plans.getValue(ex.id), exLogs, firstSides[ex.id] != null)
             val floor = if (plan.isDeload || plan.isCalibration || plan.peakPhase != ru.streetlift.tracker.domain.PeakPhase.NONE) 1 else max(1, ex.minSets - 1)
             val first = firstSides[ex.id]
             val started = if (first != null) (exLogs.size + 1) / 2 else exLogs.size
@@ -157,8 +181,8 @@ object WorkoutPlanner {
         val pf = prefill[stepKey]
         val prevLog = current?.logs?.lastOrNull()
         val defaults = Draft(
-            weight = pf?.weight ?: prevLog?.weightKg ?: current?.plan?.weightKg ?: 0f,
-            reps = pf?.reps ?: prevLog?.reps ?: current?.plan?.targetReps ?: 0,
+            weight = pf?.weight ?: current?.plan?.weightKg ?: 0f,
+            reps = pf?.reps ?: current?.plan?.targetReps ?: 0,
             rir = pf?.rir ?: current?.let { it.plan.rirForSet(setNumber, it.plannedCount, it.exercise.isSeconds) } ?: 2,
             stage = pf?.stage ?: prevLog?.leverageStage ?: current?.exercise?.leverageStage,
             height = pf?.height ?: prevLog?.heightCm ?: current?.plan?.heightCm ?: if (current?.exercise?.isJump == true) 60 else null,

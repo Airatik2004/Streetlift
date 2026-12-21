@@ -200,7 +200,7 @@ class TimerService : Service() {
         // Время в заголовке — обновляем раз в секунду
         val r = ActiveWorkout.result.value
         val key = "${st.running}|${st.finished}|${st.idle}|${st.label}|${st.info}|${st.totalMs}|${st.remainingSeconds}|" +
-            "${r?.stepKey}|${r?.resting}|${r?.doneSets}|${r?.plannedSets}|${r?.canUndo}|" +
+            "${r?.stepKey}|${r?.current?.plan?.weightKg}|${r?.current?.plan?.heightCm}|${r?.resting}|${r?.doneSets}|${r?.plannedSets}|${r?.canUndo}|" +
             Stopwatch.state.value.let { "${it.active}|${it.running}|${it.countdown}|${it.seconds}" } + "|" +
             IntervalTimer.state.value.let { "${it.phase}|${it.round}|${it.running}|${it.remainingSeconds}" }
         // Во время отсчёта уведомление само тикает (chronometer), обновляем только при изменениях
@@ -216,10 +216,10 @@ class TimerService : Service() {
         val u = if (cur.exercise.isSeconds) "с" else "повт."
         val reserve = p.rirLabel(r.setNumber, cur.plannedCount, cur.exercise.isSeconds)
         return when {
-            cur.exercise.isJump && p.isCalibration -> "Калибровка высоты · ${p.targetReps} прыжка · $reserve"
-            cur.exercise.isJump -> "${p.heightCm} см · ${Fmt.weight(p.weightKg)} · ${p.targetReps} прыжков · $reserve"
-            p.isCalibration -> "Калибровка · ${Fmt.range(p.repsMin, p.repsMax)} $u · $reserve"
-            else -> "${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · $reserve"
+            cur.exercise.isJump && p.isCalibration -> "Калибровка · ${p.heightCm ?: r.defaults.height} см · ${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} · цель ${p.targetReps}+ · $reserve"
+            cur.exercise.isJump -> "${p.heightCm} см · ${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} · цель ${p.targetReps}+ · $reserve"
+            p.isCalibration -> "Калибровка · ${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · цель ${p.targetReps}+ · $reserve"
+            else -> "${Fmt.weight(p.weightKg)} · ${Fmt.range(p.repsMin, p.repsMax)} $u · цель ${p.targetReps}+ · $reserve"
         }
     }
 

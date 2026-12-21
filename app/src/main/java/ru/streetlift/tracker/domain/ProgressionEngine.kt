@@ -60,7 +60,15 @@ data class PlanState(
 
 data class SetResult(val weightKg: Float, val reps: Int, val rir: Int)
 
-enum class Decision { NOT_PERFORMED, INCREASE_WEIGHT, ADD_VOLUME, HOLD, REDUCE_VOLUME, DELOAD_DONE, CALIBRATED, STAGE_CEILING, PLATEAU_RESET }
+/** Один шаг от фактического веса последнего законченного подхода. */
+internal fun LoadScale.afterSet(kg: Float, actual: Int, range: IntRange, canRaise: Boolean): Float = when {
+    range.isEmpty() -> kg
+    actual < range.first -> down(kg)
+    canRaise && exceedsPlan(actual, range.last) -> up(kg)
+    else -> kg
+}
+
+enum class Decision { DECREASE_WEIGHT, NOT_PERFORMED, INCREASE_WEIGHT, ADD_VOLUME, HOLD, REDUCE_VOLUME, DELOAD_DONE, CALIBRATED, STAGE_CEILING, PLATEAU_RESET }
 
 data class ProgressionResult(
     val state: PlanState,
@@ -89,7 +97,7 @@ data class SessionPlan(
 )
 
 /** Старые правила нужны только для сверки плана при редактировании истории. */
-enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE, LINEAR, ADAPTIVE }
+enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE, LINEAR, ADAPTIVE, SET_LOAD }
 
 /** Перевыполнение минимум на 50%, с округлением порога вверх. */
 internal fun exceedsPlan(actual: Int, goal: Int) = goal > 0 && actual * 2L >= goal * 3L
@@ -240,6 +248,31 @@ object ProgressionEngine {
         if (sets.isEmpty()) {
             return ProgressionResult(state, Decision.NOT_PERFORMED, false, "не выполнялось — план без изменений")
         }
+        if (reserveRule == ReserveRule.SET_LOAD && !wasDeload) {
+            val goal = sessionPlan(config, state, false).targetReps
+            val last = sets.last()
+            val range = config.minReps..config.maxReps
+            val kg = config.scale.afterSet(last.weightKg, last.reps, range, allowAcceleration)
+            val calibration = state.mode == ExerciseMode.CALIBRATION
+            // Если вес уже подобран между подходами, не повышаем его второй раз по сумме.
+            val adjusted = sets.zipWithNext().any { (a, b) ->
+                a.weightKg != b.weightKg && abs(config.scale.afterSet(a.weightKg, a.reps, range, allowAcceleration) - b.weightKg) < 0.01f
+            }
+            if (kg != last.weightKg || adjusted || last.reps < range.first || exceedsPlan(last.reps, range.last)) {
+                val next = if (calibration) PlanState(kg, config.minSets, goal)
+                else state.copy(weightKg = kg, roundsAtWeight = 0, declineStreak = 0, emergencyDeloadNext = false,
+                    lastScore = null, lastScoreWeight = null, bestTotal = null, stallRounds = 0,
+                    ceilingStreak = 0, stageCeiling = false)
+                val action = when {
+                    calibration -> Decision.CALIBRATED
+                    kg > state.weightKg -> Decision.INCREASE_WEIGHT
+                    kg < state.weightKg -> Decision.DECREASE_WEIGHT
+                    else -> Decision.HOLD
+                }
+                return ProgressionResult(next, action, false,
+                    "последний подход ${last.reps} ${config.unit} при диапазоне ${Fmt.range(range.first, range.last)} → ${Fmt.weight(kg)}, ${next.plannedSets} × $goal")
+            }
+        }
         val adaptive = reserveRule == ReserveRule.ADAPTIVE && allowAcceleration && !wasDeload
         if (state.mode == ExerciseMode.CALIBRATION) {
             return finishCalibration(config, sets, adaptive, stageCeilingEligible)
@@ -264,7 +297,7 @@ object ProgressionEngine {
         val planned = state.plannedSets.coerceAtLeast(1)
         val minAchieved = sets.minOf { it.reps }
         // Финальный отказ не является признаком утомления. Повторы учитываем во всех подходах.
-        val linear = reserveRule == ReserveRule.LINEAR || reserveRule == ReserveRule.ADAPTIVE
+        val linear = reserveRule == ReserveRule.LINEAR || reserveRule == ReserveRule.ADAPTIVE || reserveRule == ReserveRule.SET_LOAD
         val finalFailure = linear || reserveRule == ReserveRule.FINAL_FAILURE
         val checked = if (finalFailure) sets.dropLast(1) else sets
         val zeroRir = checked.count { it.rir == 0 }
@@ -536,6 +569,7 @@ object ProgressionEngine {
 }
 
 fun ProgressionResult.actionLabel(): String = if (emergencyDeloadScheduled) "Разгрузка" else when (decision) {
+    Decision.DECREASE_WEIGHT -> "Уменьшаем вес"
     Decision.INCREASE_WEIGHT -> "Увеличиваем вес"
     Decision.ADD_VOLUME -> "Увеличиваем объём"
     Decision.REDUCE_VOLUME -> "Уменьшаем объём"

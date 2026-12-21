@@ -772,7 +772,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
         val plan = preview.plan
         Text(
             "${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · " +
-                "${plan.rirSummary(e.isSeconds)} · шаг ${Fmt.step(e.weightStep)} кг",
+                "${plan.rirSummary(e.isSeconds)} · шаг ${Fmt.step(if (e.isJump) ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP else e.weightStep)} кг",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

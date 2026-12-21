@@ -125,7 +125,9 @@ class HistoryViewModel(private val repo: WorkoutRepository) : ViewModel() {
     val rollbackableId: StateFlow<Long?> =
         repo.rollbackableSessionId.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun updateSet(set: SetLogEntity) = viewModelScope.launch { repo.updateSet(set) }
+    fun updateSet(set: SetLogEntity, notify: (String) -> Unit) = viewModelScope.launch {
+        repo.updateSet(set)?.let(notify)
+    }
     fun deleteSet(set: SetLogEntity) = viewModelScope.launch { repo.deleteSet(set) }
 
     fun delete(id: Long, onResult: (String) -> Unit) = viewModelScope.launch {
@@ -354,7 +356,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
             stages = stages.filter { it.groupKey == ru.streetlift.tracker.domain.StageGroups.groupForName(log.exerciseName) },
             onDismiss = { editSet = null },
             onSave = {
-                vm.updateSet(it)
+                vm.updateSet(it, toast)
                 editSet = null
             },
             onDelete = {

@@ -537,22 +537,46 @@ class WorkoutRepository(private val db: AppDatabase) {
     suspend fun deleteSet(set: SetLogEntity) = editLog(set, delete = true)
     suspend fun updateSet(set: SetLogEntity) = editLog(set, delete = false)
 
-    private suspend fun editLog(set: SetLogEntity, delete: Boolean) = db.withTransaction {
-        val session = sessionDao.getSession(set.sessionId) ?: return@withTransaction
+    private suspend fun editLog(set: SetLogEntity, delete: Boolean): String? = db.withTransaction {
+        val session = sessionDao.getSession(set.sessionId) ?: return@withTransaction null
         val before = if (session.finishedAt != null) sessionDao.getSets(session.id) else emptyList()
         if (delete) sessionDao.deleteSet(set) else sessionDao.updateSet(set)
         if (session.finishedAt != null) {
-            replayExercise(session, set.exerciseId, before)
+            val result = replayExercise(session, set.exerciseId, before)
             refreshCompetitionPlan()
-        }
+            result
+        } else null
+    }
+
+    // Импорт пересоздаёт упражнения. В старых снимках остались номера из прежней базы.
+    // День обязателен: одно и то же название может встречаться в нескольких днях.
+    private fun RollbackData.linkToDay(dayId: Long?, program: List<ExerciseEntity>): RollbackData {
+        val day = program.filter { it.dayId == dayId }
+        return copy(exercises = exercises.map { old ->
+            val name = DefaultTemplate.renamed[old.name] ?: old.name
+            val match = day.firstOrNull { it.id == old.id && it.name == name }
+                ?: day.singleOrNull { it.name == name }
+            if (match == null) old else old.copy(id = match.id, dayId = match.dayId, name = match.name)
+        })
     }
 
     /** Два расчёта по снимкам позволяют отличить ручные изменения плана от автоматической прогрессии. */
-    private suspend fun replayExercise(edited: SessionEntity, id: Long?, before: List<SetLogEntity>) {
-        if (id == null || edited.rollback == null) return
+    private suspend fun replayExercise(edited: SessionEntity, id: Long?, before: List<SetLogEntity>): String {
+        val missing = "Запись сохранена. Нет исходного плана для пересчёта"
+        val manualPlan = "Запись сохранена. План менялся вручную или был сброшен"
+        if (id == null || edited.rollback == null) return missing
+        val program = programDao.getAllExercises()
+        val linked = program.singleOrNull { it.id == id } ?: return missing
+        // В старых импортах обе копии задней дельты получали один ID.
+        val exercise = program.singleOrNull { it.dayId == edited.dayId && it.name == linked.name } ?: linked
+        fun List<SetLogEntity>.linkedTo(dayId: Long?): List<SetLogEntity> {
+            if (exercise.shareKey == null) return this
+            val local = program.singleOrNull { it.dayId == dayId && it.shareKey == exercise.shareKey } ?: return this
+            return map { if (it.exerciseName == local.name) it.copy(exerciseId = local.id) else it }
+        }
         val finished = sessionDao.getAllSessions().filter { it.finishedAt != null }.sortedBy { it.finishedAt }
         val start = finished.indexOfFirst { it.id == edited.id }
-        if (start < 0) return
+        if (start < 0) return missing
         var expected: ExerciseEntity? = null
         var revised: ExerciseEntity? = null
         var legacy = emptyList<ExerciseEntity>()
@@ -560,22 +584,32 @@ class WorkoutRepository(private val db: AppDatabase) {
         val manual = statsDao.getManual()
         val entries = recordEntries(finished.flatMap { allLogs[it.id].orEmpty() }, manual)
         val prior = finished.take(start).mapTo(mutableSetOf()) { it.id }
+        val pending = mutableListOf<SessionEntity>()
         for (session in finished.drop(start)) {
             prior.add(session.id)
-            val logs = allLogs[session.id].orEmpty().sortedBy { it.loggedAt }
-            val snap = session.rollback?.let { runCatching { BackupJson.decodeRollback(it) }.getOrNull() }
+            val logs = allLogs[session.id].orEmpty().linkedTo(session.dayId).sortedBy { it.loggedAt }
+            val snap = session.rollback?.let { runCatching { BackupJson.decodeRollback(it) }.getOrNull() }?.linkToDay(session.dayId, program)
             if (snap == null) {
-                if (logs.any { it.exerciseId == id || it.exerciseName == expected?.name }) return
+                if (logs.any { it.exerciseId == id || it.exerciseName == expected?.name }) return missing
                 continue
             }
-            val old = snap.exercises.firstOrNull { it.id == id || (it.shareKey != null && it.shareKey == expected?.shareKey) } ?: continue
-            if (!old.activeInSlot(session.effectiveAltSlot)) continue
-            if (expected?.let { !old.sameProgress(it) } == true && legacy.none { old.sameProgress(it) }) return
+            val old = snap.exercises.firstOrNull {
+                (it.id == exercise.id && it.dayId == exercise.dayId && it.name == exercise.name) ||
+                    (it.shareKey != null && it.shareKey == expected?.shareKey)
+            } ?: if (session.id == edited.id) return missing else continue
+            if (expected?.let { !old.sameProgress(it) } == true && legacy.none { old.sameProgress(it) }) return manualPlan
             val input = revised?.let { old.takeProgress(it) } ?: old
-            val originalLogs = if (session.id == edited.id) before else logs
+            if (!old.activeInSlot(session.effectiveAltSlot)) {
+                // Обновляем только снимок для отката, без повторного начисления нагрузки.
+                if (input != old) pending.add(session.copy(rollback = BackupJson.encodeRollback(
+                    snap.copy(exercises = snap.exercises.map { if (it == old) input else it }),
+                )))
+                continue
+            }
+            val originalLogs = if (session.id == edited.id) before.linkedTo(session.dayId) else logs
             val messages = mutableListOf<String>()
             val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
-            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR).map { rule ->
+            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR, ReserveRule.ADAPTIVE).map { rule ->
                 progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
             }
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
@@ -588,18 +622,24 @@ class WorkoutRepository(private val db: AppDatabase) {
             val rollback = if (input == old) session.rollback else BackupJson.encodeRollback(
                 snap.copy(exercises = snap.exercises.map { if (it.id == old.id) input else it }),
             )
-            sessionDao.updateSession(session.copy(summary = summary.joinToString("\n"), rollback = rollback))
+            pending.add(session.copy(summary = summary.joinToString("\n"), rollback = rollback))
             expected = original ?: old
             revised = output ?: input
         }
-        val last = expected ?: return
-        val next = revised ?: return
-        val current = programDao.getAllExercises().firstOrNull { it.id == last.id } ?: return
-        if ((current.sameProgress(last) || legacy.any { current.sameProgress(it) }) && !current.sameProgress(next)) {
+        val last = expected ?: return missing
+        val next = revised ?: return missing
+        val current = program.firstOrNull { it.id == last.id } ?: return missing
+        val unchanged = current.sameProgress(next)
+        if (!unchanged) {
+            if (!current.sameProgress(last) && legacy.none { current.sameProgress(it) }) return manualPlan
             val changed = current.takeProgress(next)
             programDao.updateExercise(changed)
             syncShared(listOf(changed))
         }
+        pending.forEach { sessionDao.updateSession(it) }
+        val prefix = if (unchanged) "План без изменений" else "План обновлён"
+        return if (next.isJump) next.jumpState?.let { "$prefix · ${ru.streetlift.tracker.domain.Jumps.describe(it)}" } ?: prefix
+        else "$prefix · ${Fmt.weight(next.weightKg)} · ${next.plannedSets} × ${next.targetReps}${if (next.isSeconds) " с" else ""}"
     }
 
     private fun ExerciseEntity.sameProgress(other: ExerciseEntity): Boolean =
@@ -612,7 +652,8 @@ class WorkoutRepository(private val db: AppDatabase) {
             leverageStage = other.leverageStage, deloadSessions = other.deloadSessions,
             skipPlannedDeload = other.skipPlannedDeload,
         )
-        return if (isJump) other.copy(id = id, dayId = dayId, position = position) else base
+        return if (isJump && other.jumpState != null) base.withJump(other.jumpState!!).copy(mode = other.mode)
+        else if (isJump) base.copy(heightCm = null) else base
     }
 
     suspend fun discardSession(sessionId: Long) = sessionDao.deleteSession(sessionId)
@@ -642,8 +683,8 @@ class WorkoutRepository(private val db: AppDatabase) {
                 ),
             )
             val now = programDao.getAllExercises().associateBy { it.id }
-            val restored = snap.exercises.mapNotNull { old ->
-                now[old.id]?.takeProgress(old)
+            val restored = snap.linkToDay(session.dayId, now.values.toList()).exercises.mapNotNull { old ->
+                now[old.id]?.takeIf { it.dayId == old.dayId && it.name == old.name }?.takeProgress(old)
             }
             if (restored.isNotEmpty()) {
                 programDao.updateExercises(restored)
@@ -665,7 +706,7 @@ class WorkoutRepository(private val db: AppDatabase) {
 
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
-        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.ADAPTIVE,
+        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.SET_LOAD,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -677,7 +718,8 @@ class WorkoutRepository(private val db: AppDatabase) {
             val planned = ex.plannedDeload(s.deloadEvery, session.isDeload)
             // Плохое самочувствие — тренировка как разгрузка: веса и прогрессия не меняются
             val wasDeload = planned || ex.emergencyDeloadNext || session.readiness == READINESS_BAD
-            val accelerate = reserveRule == ReserveRule.ADAPTIVE && !wasDeload &&
+            val liveWeights = reserveRule == ReserveRule.SET_LOAD
+            val accelerate = (liveWeights || reserveRule == ReserveRule.ADAPTIVE) && !wasDeload &&
                 !session.afterPause && session.readiness != READINESS_MID &&
                 exLogs.size == logs.count { it.exerciseId == ex.id } &&
                 (!ex.unilateral || exLogs.groupBy { it.setIndex }.values.all { pair ->
@@ -688,7 +730,10 @@ class WorkoutRepository(private val db: AppDatabase) {
                 // Прыжки: высота, вес и прыжки по своим правилам
                 val jl = exLogs.map { ru.streetlift.tracker.domain.Jumps.Log(it.heightCm ?: 0, it.weightKg, it.reps) }
                 val st = ex.jumpState
-                val (newState, msg) = if (st == null || ex.mode == ExerciseMode.CALIBRATION) {
+                val (newState, msg) = if (liveWeights && jl.isNotEmpty()) {
+                    ru.streetlift.tracker.domain.Jumps.byWeight(st, jl, st == null || ex.mode == ExerciseMode.CALIBRATION,
+                        wasDeload, accelerate).let { it.state to it.message }
+                } else if (st == null || ex.mode == ExerciseMode.CALIBRATION) {
                     if (jl.isEmpty()) st to "прыжков нет — калибровка на следующей"
                     else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st, accelerate).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
                 } else ru.streetlift.tracker.domain.Jumps.next(st, jl, wasDeload, accelerate).let { it.state to it.message }
@@ -722,8 +767,10 @@ class WorkoutRepository(private val db: AppDatabase) {
                 engineState,
                 // Односторонние: подход засчитывается по слабой стороне (меньше повторов, тяжелее RIR)
                 if (ex.unilateral) {
-                    exLogs.groupBy { it.setIndex }.toSortedMap().values.map { pair ->
-                        SetResult(pair.first().weightKg, pair.minOf { it.reps }, pair.minOf { it.rir })
+                    exLogs.groupBy { it.setIndex }.toSortedMap().values.mapNotNull { pair ->
+                        if (liveWeights && (!pair.any { it.side == "L" } || !pair.any { it.side == "R" })) null
+                        else SetResult(if (liveWeights) pair.minOf { it.weightKg } else pair.first().weightKg,
+                            pair.minOf { it.reps }, pair.minOf { it.rir })
                     }
                 } else exLogs.map { SetResult(it.weightKg, it.reps, it.rir) },
                 wasDeload,
@@ -747,7 +794,10 @@ class WorkoutRepository(private val db: AppDatabase) {
                     skip = null
                 }
             }
-            val next = ex.withState(result.state).copy(deloadSessions = sessions, skipPlannedDeload = skip)
+            val resultState = if (liveWeights && engineState.plannedSets != ex.plannedSets &&
+                result.decision == ru.streetlift.tracker.domain.Decision.DECREASE_WEIGHT)
+                result.state.copy(plannedSets = ex.plannedSets) else result.state
+            val next = ex.withState(resultState).copy(deloadSessions = sessions, skipPlannedDeload = skip)
             // Калибровка фиксирует и стадию последнего рабочего подхода
             if (ex.mode == ExerciseMode.CALIBRATION && exLogs.isNotEmpty()) {
                 val st = exLogs.last().leverageStage ?: ex.leverageStage
@@ -1123,6 +1173,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 val stage = old.leverageStage?.takeIf { st -> e.stageGroup != null && st in validStages[e.stageGroup].orEmpty() }
                 e.withState(old.toState()).copy(
                     leverageStage = stage ?: e.leverageStage,
+                    deloadSessions = old.deloadSessions, skipPlannedDeload = old.skipPlannedDeload,
                     plannedSets = old.plannedSets.coerceIn(maxOf(1, e.minSets - 1), e.maxSets),
                     targetReps = old.targetReps.coerceIn(e.minReps, e.maxReps),
                 ).let { ne ->
@@ -1139,18 +1190,25 @@ class WorkoutRepository(private val db: AppDatabase) {
             programDao.updateExercises(restored)
 
             // Ссылки истории на упражнения — по названию в новой программе
-            val newIdByName = restored.associate { it.name to it.id }
+            val sessionDays = data.sessions.associate { it.id to (DefaultTemplate.renamedDays[it.dayName] ?: it.dayName) }
             val dayIdByName = programDao.getDays().associate { it.name to it.id }
             sessionDao.insertSessions(
                 data.sessions.map { ses ->
                     val dn = DefaultTemplate.renamedDays[ses.dayName] ?: ses.dayName
-                    ses.copy(dayName = dn, dayId = dayIdByName[dn])
+                    val dayId = dayIdByName[dn]
+                    val rollback = ses.rollback?.let { raw -> runCatching {
+                        BackupJson.encodeRollback(BackupJson.decodeRollback(raw).linkToDay(dayId, restored))
+                    }.getOrDefault(raw) }
+                    ses.copy(dayName = dn, dayId = dayId, rollback = rollback)
                 },
             )
             sessionDao.insertSets(
                 data.sets.map { st ->
                     val name = DefaultTemplate.renamed[st.exerciseName] ?: st.exerciseName
-                    st.copy(exerciseId = newIdByName[name], exerciseName = name)
+                    val dayId = sessionDays[st.sessionId]?.let { dayIdByName[it] }
+                    val match = restored.singleOrNull { it.dayId == dayId && it.name == name }
+                        ?: restored.singleOrNull { it.name == name }
+                    st.copy(exerciseId = match?.id, exerciseName = name)
                 },
             )
             sessionDao.insertSkips(

@@ -3,7 +3,8 @@ package ru.streetlift.tracker.domain
 /**
  * Прыжки на тумбу. Высота меняется только шагом 15 см (тумбы 15/30/45/60 ставятся друг на друга).
  *
- * Обычный режим (без веса): на высоте 4 × 3 → 4 × 4 → 4 × 5, затем +15 см, снова 4 × 3.
+ * Текущий план: подбор веса на выбранной высоте, от 0 до 15 кг, шаг 1,25 кг.
+ * Ниже описаны старые правила для проверки снимков до перехода на подбор веса.
  *
  * Не взял новую высоту X — блок «пробивки» весом между двумя контрольными точками:
  * X−30 и X−15 (освоенная) с весами заходов по очереди: (X−30)+w1, (X−15)+w1, (X−30)+w2, (X−15)+w2 …,
@@ -69,6 +70,35 @@ object Jumps {
     data class Log(val heightCm: Int, val weightKg: Float, val reps: Int)
 
     data class Result(val state: State, val message: String)
+
+    private val load = LoadScale(WEIGHT_STEP, emptyList())
+
+    fun afterSet(kg: Float, actual: Int, canRaise: Boolean): Float =
+        load.afterSet(kg, actual, MIN_REPS..MAX_REPS, canRaise).coerceIn(0f, MAX_KG)
+
+    /** Высоту задаёт пользователь. Старые блоки по высоте нужны для восстановления истории. */
+    fun byWeight(current: State?, logs: List<Log>, calibration: Boolean, deload: Boolean, canRaise: Boolean): Result {
+        val base = current ?: State(60)
+        if (logs.isEmpty()) return Result(base, "прыжков нет — план тот же")
+        if (deload && !calibration) {
+            val next = base.copy(deloadNext = false)
+            return Result(next, "разгрузка — дальше ${describe(next)}")
+        }
+        val last = logs.last()
+        val height = if (calibration) snapHeight(last.heightCm.takeIf { it > 0 } ?: base.heightCm) else base.heightCm
+        val goal = if (calibration) MIN_REPS else base.reps
+        val sameHeight = last.heightCm == height
+        val kg = if (sameHeight) afterSet(last.weightKg, last.reps, canRaise) else base.weightKg
+        val closed = !calibration && logs.size >= SETS && logs.all {
+            it.heightCm == height && it.weightKg == base.weightKg && it.reps >= goal && !exceedsPlan(it.reps, MAX_REPS)
+        }
+        val next = when {
+            closed && goal < MAX_REPS -> State(height, kg, goal + 1)
+            closed && canRaise && kg < MAX_KG -> State(height, (kg + WEIGHT_STEP).coerceAtMost(MAX_KG), MIN_REPS)
+            else -> State(height, kg, goal)
+        }
+        return Result(next, "последний подход ${last.reps} при диапазоне $MIN_REPS–$MAX_REPS → ${describe(next)}")
+    }
 
     /** План тренировки: подходы, прыжков в подходе, высота и вес. Разгрузка — ниже и без веса. */
     fun plan(s: State, deload: Boolean): Triple<Int, Int, State> =
@@ -176,7 +206,7 @@ object Jumps {
         return Result(s.copy(fails = 0, deloadNext = true), "не закрыто — следующая тренировка прыжков — разгрузка, потом ${describe(s)}")
     }
 
-    /** По калибровке: максимальная высота, где были прыжки (кратно 15), без веса. */
+    /** Старые снимки калибровки: максимальная высота, где были прыжки (кратно 15), без веса. */
     fun fromCalibration(logs: List<Log>, current: State?, adaptive: Boolean = true): State {
         val h = logs.filter { it.reps > 0 }.maxOfOrNull { it.heightCm } ?: current?.heightCm ?: 60
         val base = State(snapHeight(h))
@@ -202,18 +232,18 @@ object Jumps {
 
 /**
  * План прыжков на тренировку поверх общего плана [base] (разгрузка/подводка из него).
- * Высота не задана — калибровка: 3 подхода по 3 прыжка на максимальной высоте, без веса.
+ * Высота не задана — калибровка на выбранной высоте, первый подход без веса.
  */
 fun jumpPlan(state: Jumps.State?, base: SessionPlan): SessionPlan {
     if (state == null || base.isCalibration) {
         return base.copy(
-            weightKg = 0f, sets = 3, repsMin = Jumps.MIN_REPS, repsMax = Jumps.MIN_REPS, targetReps = Jumps.MIN_REPS,
+            weightKg = 0f, sets = 3, repsMin = Jumps.MIN_REPS, repsMax = Jumps.MAX_REPS, targetReps = Jumps.MIN_REPS,
             rirMin = 2, rirMax = 2, isCalibration = true, heightCm = state?.heightCm,
         )
     }
     val (sets, reps, s) = Jumps.plan(state, base.isDeload || state.deloadNext)
     return base.copy(
-        weightKg = s.weightKg, sets = sets, repsMin = reps, repsMax = reps, targetReps = reps,
+        weightKg = s.weightKg, sets = sets, repsMin = Jumps.MIN_REPS, repsMax = Jumps.MAX_REPS, targetReps = reps,
         rirMin = 2, rirMax = 2, heightCm = s.heightCm, isDeload = base.isDeload || state.deloadNext,
         isEmergencyDeload = base.isEmergencyDeload || (state.deloadNext && !base.isDeload),
     )

@@ -3,9 +3,9 @@ package ru.streetlift.tracker.domain
 /**
  * Прыжки на тумбу. Высота меняется только шагом 15 см (тумбы 15/30/45/60 ставятся друг на друга).
  *
- * Текущий план: 0 → 3 → 6 → 9 кг. Четыре подхода по 5+ с 9 кг дают +15 см без веса на следующей тренировке.
+ * Текущий план: 0 → 3 → 6 → 9 кг, затем +15 см без веса.
  * Если первый подход без веса не получился, возвращаемся на 15 см ниже с 9 кг в коридор 5–8.
- * Новая попытка — только после 9+ в каждом подходе этого коридора с 9 кг.
+ * С +9 кг 9+ в каждом подходе коридора 5–8 повышают высоту на следующей тренировке, 12+ в одном — сразу.
  * Ниже описаны старые правила для проверки снимков до перехода на подбор веса.
  *
  * Не взял новую высоту X — блок «пробивки» весом между двумя контрольными точками:
@@ -75,11 +75,17 @@ object Jumps {
         // В старых блоках с plateauCm всегда заполнен blockCm. Их снимки читаются по прежним правилам.
         val returning: Boolean get() = plateauCm == heightCm + STEP_CM && blockCm == null
         val range: IntRange get() = if (returning) returnRange else standardRange
-        val requiredReps: Int get() = if (returning) returnRange.last + 1 else MAX_REPS
-        fun heightHint(): String = "Для ${heightCm + STEP_CM} см нужно $requiredReps+ в каждом подходе с ${Fmt.weight(MAX_KG)}"
+        val requiredReps: Int get() = range.last + 1
+        val fastReps: Int get() = (range.last * 3 + 1) / 2
+        fun heightHint(): String = "Переход на ${heightCm + STEP_CM} см без веса. " +
+            "С ${Fmt.weight(MAX_KG)} по $requiredReps+ во всех подходах — со следующей тренировки, " +
+            "$fastReps+ в одном — со следующего подхода."
 
         fun forPlan(): State = copy(weightKg = snapWeight(weightKg), reps = reps.coerceIn(range))
     }
+
+    /** Предыдущие правила нужны только для сверки сохранённого плана при правке истории. */
+    enum class Rule { WEIGHTS_123, HEIGHT_124, CURRENT }
 
     data class Log(val heightCm: Int, val weightKg: Float, val reps: Int)
 
@@ -108,15 +114,35 @@ object Jumps {
         return State(first.heightCm - STEP_CM, MAX_KG, returnRange.first, plateauCm = first.heightCm)
     }
 
-    /** Пересчитываем от первой записи, чтобы правки и отмена подхода сразу меняли предложение. */
+    /** Подходы с [start] относятся к последней выбранной высоте. */
+    private data class Segment(val state: State, val start: Int = 0)
+
+    // Общий расчёт для следующего подхода, завершения тренировки и пересчёта истории.
+    private fun segment(base: State, logs: List<Log>, rule: Rule): Segment {
+        var active = Segment(base)
+        for ((index, log) in logs.withIndex()) {
+            val work = active.state
+            val next = when {
+                rule == Rule.CURRENT && log.heightCm == work.heightCm && log.weightKg == MAX_KG &&
+                    log.reps >= work.fastReps -> State(work.heightCm + STEP_CM)
+                index == active.start -> fallback(work, log)
+                else -> null
+            }
+            if (next != null) active = Segment(next, index + 1)
+        }
+        return active
+    }
+
     fun nextSet(base: SessionPlan, state: State?, logs: List<Log>, canRaise: Boolean): SessionPlan {
         val last = logs.lastOrNull() ?: return base
-        val back = if (canRaise && !base.isCalibration && !base.isDeload && state != null)
-            fallback(state, logs.first()) else null
-        if (back != null) {
-            val kg = if (logs.size == 1) back.weightKg else afterSet(last, back.range, canRaise)
-            return base.copy(heightCm = back.heightCm, weightKg = kg, repsMin = back.range.first,
-                repsMax = back.range.last, targetReps = back.reps)
+        if (canRaise && !base.isCalibration && !base.isDeload && state != null) {
+            val (work, start) = segment(state.forPlan(), logs, Rule.CURRENT)
+            if (start > 0) {
+                val kg = if (start == logs.size || last.heightCm != work.heightCm) work.weightKg
+                    else afterSet(last, work.range, canRaise)
+                return base.copy(heightCm = work.heightCm, weightKg = kg, repsMin = work.range.first,
+                    repsMax = work.range.last, targetReps = work.reps)
+            }
         }
         return base.copy(heightCm = last.heightCm.takeIf { it > 0 } ?: base.heightCm,
             weightKg = afterSet(last, base.repsMin..base.repsMax, canRaise))
@@ -125,8 +151,9 @@ object Jumps {
     /** Старую шкалу используем только для проверки снимков при редактировании истории. */
     fun byWeight(
         current: State?, logs: List<Log>, calibration: Boolean, deload: Boolean, canRaise: Boolean,
-        legacy123: Boolean = false,
+        rule: Rule = Rule.CURRENT,
     ): Result {
+        val legacy123 = rule == Rule.WEIGHTS_123
         val saved = current ?: State(60)
         val base = if (legacy123) saved else saved.forPlan()
         if (logs.isEmpty()) return Result(base, "прыжков нет — план тот же")
@@ -134,17 +161,21 @@ object Jumps {
             val next = base.copy(deloadNext = false)
             return Result(next, "разгрузка — дальше ${describe(next)}")
         }
-        val back = if (!legacy123 && !calibration && canRaise) fallback(base, logs.first()) else null
-        val work = back ?: base
-        // В день возврата засчитываем подходы 2–4. В следующую тренировку нужны все четыре.
-        val sets = if (back == null) logs else logs.drop(1)
-        if (sets.isEmpty()) return Result(work, "возвращаемся на ${describe(work)}")
+        val (work, start) = if (!legacy123 && !calibration && canRaise) segment(base, logs, rule) else Segment(base)
+        val sets = logs.drop(start)
+        if (sets.isEmpty()) {
+            val last = logs.last()
+            val reason = if (work.returning) "возвращаемся на ${describe(work)}"
+                else "${last.reps} с ${Fmt.weight(last.weightKg)} → ${describe(work)} без веса"
+            return Result(work, reason)
+        }
         val last = sets.last()
         val height = if (calibration) snapHeight(last.heightCm.takeIf { it > 0 } ?: work.heightCm) else work.heightCm
         val goal = if (calibration) MIN_REPS else work.reps
         val range = if (legacy123 || calibration) standardRange else work.range
-        val full = logs.size >= SETS
-        val required = work.requiredReps
+        // После возврата считаем все оставшиеся подходы в 5–8, если тренировка выполнена полностью.
+        val full = sets.size >= SETS || (work.returning && logs.size >= SETS)
+        val required = if (rule == Rule.HEIGHT_124 && !work.returning) MAX_REPS else work.requiredReps
         if (!legacy123 && !calibration && canRaise && full && sets.all {
                 it.heightCm == height && it.weightKg == MAX_KG && it.reps >= required
             }) {

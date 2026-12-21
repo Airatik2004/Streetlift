@@ -20,6 +20,7 @@ import ru.streetlift.tracker.domain.actionLabel
 import ru.streetlift.tracker.domain.CycleState
 import ru.streetlift.tracker.domain.SessionPlan
 import ru.streetlift.tracker.domain.Fmt
+import ru.streetlift.tracker.domain.Jumps
 import ru.streetlift.tracker.domain.DeloadOverride
 import ru.streetlift.tracker.domain.ExerciseMode
 import ru.streetlift.tracker.domain.PeakPhase
@@ -613,9 +614,10 @@ class WorkoutRepository(private val db: AppDatabase) {
                 progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
             }
             if (old.isJump) {
-                val previous = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(),
-                    legacyJumpWeights = true).singleOrNull()
-                legacy = legacy + (previous ?: old)
+                legacy = legacy + listOf(Jumps.Rule.WEIGHTS_123, Jumps.Rule.HEIGHT_124).map { jumpRule ->
+                    progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(),
+                        jumpRule = jumpRule).singleOrNull() ?: old
+                }
             }
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
             val summary = session.summary.lines().filterNot { it.startsWith("Рекорд:") }.map {
@@ -712,7 +714,7 @@ class WorkoutRepository(private val db: AppDatabase) {
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
         logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.SET_LOAD,
-        legacyJumpWeights: Boolean = false,
+        jumpRule: Jumps.Rule = Jumps.Rule.CURRENT,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -736,11 +738,11 @@ class WorkoutRepository(private val db: AppDatabase) {
                 // Прыжки: высота, вес и прыжки по своим правилам
                 val jl = exLogs.map { ru.streetlift.tracker.domain.Jumps.Log(it.heightCm ?: 0, it.weightKg, it.reps) }
                 val st = ex.jumpState?.let {
-                    if (liveWeights && !legacyJumpWeights && jl.isNotEmpty()) it.forPlan() else it
+                    if (liveWeights && jumpRule != Jumps.Rule.WEIGHTS_123 && jl.isNotEmpty()) it.forPlan() else it
                 }
                 val (newState, msg) = if (liveWeights && jl.isNotEmpty()) {
-                    ru.streetlift.tracker.domain.Jumps.byWeight(st, jl, st == null || ex.mode == ExerciseMode.CALIBRATION,
-                        wasDeload, accelerate, legacy123 = legacyJumpWeights).let { it.state to it.message }
+                    Jumps.byWeight(st, jl, st == null || ex.mode == ExerciseMode.CALIBRATION,
+                        wasDeload, accelerate, jumpRule).let { it.state to it.message }
                 } else if (st == null || ex.mode == ExerciseMode.CALIBRATION) {
                     if (jl.isEmpty()) st to "прыжков нет — калибровка на следующей"
                     else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st, accelerate).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }

@@ -49,6 +49,7 @@ fun SetEditDialog(
     scale: ru.streetlift.tracker.domain.LoadScale? = null,
     /** Вторая сторона того же подхода (у односторонних). */
     log2: SetLogEntity? = null,
+    onRecalculate: (() -> Unit)? = null,
     stages: List<ru.streetlift.tracker.data.db.StageEntity> = emptyList(),
 ) {
     // Стороны по порядку: левая, затем правая; открывается та, что передана первой
@@ -136,6 +137,9 @@ fun SetEditDialog(
                     (0..5).forEach { v ->
                         FilterChip(selected = rirs[sel] == v, onClick = { rirs[sel] = v }, label = { Text(Fmt.rirValue(v)) })
                     }
+                }
+                if (onRecalculate != null) {
+                    TextButton(onClick = { onDismiss(); onRecalculate() }) { Text("Пересчитать по сохранённым данным") }
                 }
                 TextButton(onClick = { confirmDelete = true }) {
                     Text("Удалить подход", color = MaterialTheme.colorScheme.error)

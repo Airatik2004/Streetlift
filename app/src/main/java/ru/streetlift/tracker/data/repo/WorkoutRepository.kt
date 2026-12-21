@@ -575,7 +575,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             val originalLogs = if (session.id == edited.id) before else logs
             val messages = mutableListOf<String>()
             val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
-            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE).map { rule ->
+            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR).map { rule ->
                 progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
             }
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
@@ -665,7 +665,7 @@ class WorkoutRepository(private val db: AppDatabase) {
 
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
-        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.LINEAR,
+        logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.ADAPTIVE,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -677,14 +677,21 @@ class WorkoutRepository(private val db: AppDatabase) {
             val planned = ex.plannedDeload(s.deloadEvery, session.isDeload)
             // Плохое самочувствие — тренировка как разгрузка: веса и прогрессия не меняются
             val wasDeload = planned || ex.emergencyDeloadNext || session.readiness == READINESS_BAD
+            val accelerate = reserveRule == ReserveRule.ADAPTIVE && !wasDeload &&
+                !session.afterPause && session.readiness != READINESS_MID &&
+                exLogs.size == logs.count { it.exerciseId == ex.id } &&
+                (!ex.unilateral || exLogs.groupBy { it.setIndex }.values.all { pair ->
+                    pair.map { it.side }.toSet().containsAll(listOf("L", "R")) &&
+                        pair.all { it.weightKg == pair.first().weightKg }
+                })
             if (ex.isJump) {
                 // Прыжки: высота, вес и прыжки по своим правилам
                 val jl = exLogs.map { ru.streetlift.tracker.domain.Jumps.Log(it.heightCm ?: 0, it.weightKg, it.reps) }
                 val st = ex.jumpState
                 val (newState, msg) = if (st == null || ex.mode == ExerciseMode.CALIBRATION) {
                     if (jl.isEmpty()) st to "прыжков нет — калибровка на следующей"
-                    else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
-                } else ru.streetlift.tracker.domain.Jumps.next(st, jl, wasDeload).let { it.state to it.message }
+                    else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st, accelerate).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
+                } else ru.streetlift.tracker.domain.Jumps.next(st, jl, wasDeload, accelerate).let { it.state to it.message }
                 val action = when {
                     newState == null || jl.isEmpty() -> "Держим"
                     st == null -> "Начинаем рабочие подходы"
@@ -720,8 +727,11 @@ class WorkoutRepository(private val db: AppDatabase) {
                     }
                 } else exLogs.map { SetResult(it.weightKg, it.reps, it.rir) },
                 wasDeload,
-                stageCeilingEligible = ex.stageCeilingEligible,
+                stageCeilingEligible = if (accelerate && ex.mode == ExerciseMode.CALIBRATION && exLogs.isNotEmpty())
+                    ex.copy(weightKg = exLogs.last().weightKg, leverageStage = exLogs.last().leverageStage ?: ex.leverageStage).stageCeilingEligible
+                else ex.stageCeilingEligible,
                 reserveRule = reserveRule,
+                allowAcceleration = accelerate,
             )
             lines += "• ${ex.name}: ${result.actionLabel()} — ${result.message}"
             // Счётчик разгрузки упражнения: калибровка не считается

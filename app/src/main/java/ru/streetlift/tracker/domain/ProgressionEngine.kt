@@ -89,7 +89,10 @@ data class SessionPlan(
 )
 
 /** Старые правила нужны только для сверки плана при редактировании истории. */
-enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE, LINEAR }
+enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE, LINEAR, ADAPTIVE }
+
+/** Перевыполнение минимум на 50%, с округлением порога вверх. */
+internal fun exceedsPlan(actual: Int, goal: Int) = goal > 0 && actual * 2L >= goal * 3L
 
 private fun SessionPlan.startingReserve(seconds: Boolean): Int =
     if (seconds || isCalibration || isDeload || peakPhase != PeakPhase.NONE || heightCm != null) rirMin
@@ -231,12 +234,16 @@ object ProgressionEngine {
         /** Есть стадии, текущая не финальная и вес ≥ 0 — вес не растёт, подсказываем сменить стадию. */
         stageCeilingEligible: Boolean = false,
         // Для проверки состояния старого плана при правке истории.
-        reserveRule: ReserveRule = ReserveRule.LINEAR,
+        reserveRule: ReserveRule = ReserveRule.ADAPTIVE,
+        allowAcceleration: Boolean = true,
     ): ProgressionResult {
         if (sets.isEmpty()) {
             return ProgressionResult(state, Decision.NOT_PERFORMED, false, "не выполнялось — план без изменений")
         }
-        if (state.mode == ExerciseMode.CALIBRATION) return finishCalibration(config, sets)
+        val adaptive = reserveRule == ReserveRule.ADAPTIVE && allowAcceleration && !wasDeload
+        if (state.mode == ExerciseMode.CALIBRATION) {
+            return finishCalibration(config, sets, adaptive, stageCeilingEligible)
+        }
 
         val work = workingWeight(sets)
 
@@ -257,7 +264,7 @@ object ProgressionEngine {
         val planned = state.plannedSets.coerceAtLeast(1)
         val minAchieved = sets.minOf { it.reps }
         // Финальный отказ не является признаком утомления. Повторы учитываем во всех подходах.
-        val linear = reserveRule == ReserveRule.LINEAR
+        val linear = reserveRule == ReserveRule.LINEAR || reserveRule == ReserveRule.ADAPTIVE
         val finalFailure = linear || reserveRule == ReserveRule.FINAL_FAILURE
         val checked = if (finalFailure) sets.dropLast(1) else sets
         val zeroRir = checked.count { it.rir == 0 }
@@ -281,7 +288,12 @@ object ProgressionEngine {
             checked[i].rir >= minOf(config.targetRirMin, goals[i])
         }
         val reachedTop = sets.size >= planned && sets.all { it.reps >= config.maxReps }
-        val allMax = reachedTop && reserveOk
+        val last = sets.last().reps
+        val accelerate = adaptive && sets.size >= planned && reserveOk && !fatigue &&
+            sets.all { it.reps >= target.targetReps && abs(it.weightKg - work) < 0.01f } &&
+            work >= state.weightKg - 0.01f && exceedsPlan(last, target.targetReps)
+        val skipToLoad = accelerate && exceedsPlan(last, config.maxReps)
+        val allMax = (reachedTop && reserveOk) || skipToLoad
 
         // Детектор падения показателей (2 круга подряд → аварийная разгрузка)
         val score = score(sets)
@@ -305,7 +317,7 @@ object ProgressionEngine {
         val improved = best == null || total > best
         val stall = if (improved) 0 else state.stallRounds + 1
         val newBest = if (best == null) total else max(best, total)
-        val plateau = !allMax && !fatigue && !reduced && !emergency && stall >= PLATEAU_ROUNDS
+        val plateau = !accelerate && !allMax && !fatigue && !reduced && !emergency && stall >= PLATEAU_ROUNDS
 
         val next: PlanState
         val decision: Decision
@@ -313,7 +325,7 @@ object ProgressionEngine {
 
         val atCeiling = allMax && !fatigue && stageCeilingEligible
         when {
-            atCeiling && sets.size < config.maxSets -> {
+            atCeiling && !skipToLoad && sets.size < config.maxSets -> {
                 // Сначала выходим на полный объём maxSets × maxReps, вес не трогаем
                 next = state.copy(
                     weightKg = work, plannedSets = config.maxSets, targetReps = config.maxReps,
@@ -327,7 +339,7 @@ object ProgressionEngine {
             }
 
             atCeiling -> {
-                val streakNow = state.ceilingStreak + 1
+                val streakNow = if (skipToLoad) 2 else state.ceilingStreak + 1
                 val ceiling = streakNow >= 2
                 next = state.copy(
                     weightKg = work, plannedSets = config.maxSets, targetReps = config.maxReps,
@@ -359,7 +371,8 @@ object ProgressionEngine {
                 )
                 decision = Decision.INCREASE_WEIGHT
                 emergency = false
-                msg = "все подходы на ${config.maxReps}+ — вес ${Fmt.weight(work)} → ${Fmt.weight(newWeight)}, " +
+                val reason = if (skipToLoad) "последний подход $last ${config.unit} при цели ${target.targetReps}" else "все подходы на ${config.maxReps}+"
+                msg = "$reason — вес ${Fmt.weight(work)} → ${Fmt.weight(newWeight)}, " +
                     "${config.minSets} × ${config.minReps}+"
             }
 
@@ -414,7 +427,7 @@ object ProgressionEngine {
                     (if (bySet) reserveOk else checked.isEmpty() || avgRir >= config.targetRirMin) -> config.maxSets
                     else -> planned
                 }.coerceIn(1, max(1, config.maxSets))
-                val newTarget = (minAchieved + config.targetStep).coerceIn(config.minReps, max(config.minReps, config.maxReps))
+                val newTarget = if (accelerate) config.maxReps else (minAchieved + config.targetStep).coerceIn(config.minReps, max(config.minReps, config.maxReps))
                 next = state.copy(
                     weightKg = work,
                     plannedSets = newSets,
@@ -429,8 +442,10 @@ object ProgressionEngine {
                     bestTotal = newBest,
                     stallRounds = stall,
                 )
-                decision = if (newSets > planned) Decision.ADD_VOLUME else Decision.HOLD
-                msg = if (reachedTop && !reserveOk && bySet) {
+                decision = if (newSets > planned || (accelerate && newTarget > target.targetReps)) Decision.ADD_VOLUME else Decision.HOLD
+                msg = if (accelerate) {
+                    "последний подход $last ${config.unit} — сразу $newSets × $newTarget ${config.unit}, ${Fmt.weight(work)}"
+                } else if (reachedTop && !reserveOk && bySet) {
                     val targets = (1..count).joinToString(" → ") { target.rirForSet(it, count, config.isSeconds).toString() }
                     "вес ${Fmt.weight(work)} сохранён, целевой RIR по подходам $targets"
                 } else if (reduced) {
@@ -448,17 +463,29 @@ object ProgressionEngine {
     }
 
     /** Итог калибровки: последний рабочий подход становится стартом, статус → ACTIVE. */
-    private fun finishCalibration(config: ExerciseConfig, sets: List<SetResult>): ProgressionResult {
+    private fun finishCalibration(config: ExerciseConfig, sets: List<SetResult>, adaptive: Boolean, stageCeilingEligible: Boolean): ProgressionResult {
         val last = sets.last()
-        val weight = roundWeight(last.weightKg)
-        val target = last.reps.coerceIn(config.minReps, max(config.minReps, config.maxReps))
+        val skip = adaptive && sets.size >= CALIBRATION_SETS && exceedsPlan(last.reps, config.minReps)
+        val above = skip && exceedsPlan(last.reps, config.maxReps)
+        val ceiling = above && stageCeilingEligible && last.weightKg >= 0f
+        val raise = above && !ceiling
+        val weight = if (raise) config.scale.up(last.weightKg) else roundWeight(last.weightKg)
+        val target = when {
+            raise -> config.minReps
+            skip -> config.maxReps
+            else -> last.reps.coerceIn(config.minReps, max(config.minReps, config.maxReps))
+        }
         val next = PlanState(
             weightKg = weight,
             plannedSets = config.minSets,
             targetReps = target,
             mode = ExerciseMode.ACTIVE,
+            stageCeiling = ceiling,
+            ceilingStreak = if (ceiling) 2 else 0,
         )
         val note = when {
+            ceiling -> " (можно перейти на следующий рычаг)"
+            raise -> " (последний подход ${last.reps} ${config.unit} — сразу на ступень тяжелее)"
             last.reps < config.minReps -> " (повторов меньше коридора — возможно, стоит облегчить)"
             last.reps > config.maxReps -> " (повторов больше коридора — можно утяжелить)"
             else -> ""

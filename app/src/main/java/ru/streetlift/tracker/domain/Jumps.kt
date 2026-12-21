@@ -97,13 +97,19 @@ object Jumps {
     }
 
     /** Итог тренировки → следующее состояние. */
-    fun next(s: State, logs: List<Log>, deload: Boolean): Result {
+    fun next(s: State, logs: List<Log>, deload: Boolean, adaptive: Boolean = true): Result {
         if (logs.isEmpty()) return Result(s, "прыжков нет — план тот же")
         if (deload) return Result(s.copy(deloadNext = false), "разгрузка — дальше прежний план: ${describe(s)}")
         val done = logs.size >= SETS && logs.all {
             it.reps >= s.reps && it.heightCm >= s.heightCm && it.weightKg >= s.weightKg - 0.01f
         }
         if (!done) return onFail(s)
+        val last = logs.last().reps
+        if (adaptive && !s.rollback && s.reps < MAX_REPS && exceedsPlan(last, s.reps)) {
+            val n = if (exceedsPlan(last, MAX_REPS)) onSuccess(s.copy(reps = MAX_REPS))
+                else s.copy(reps = MAX_REPS, fails = 0)
+            return Result(n, "последний подход $last при цели ${s.reps} → ${describe(n)}")
+        }
         val n = onSuccess(s)
         return Result(n, "закрыто → ${describe(n)}")
     }
@@ -171,9 +177,16 @@ object Jumps {
     }
 
     /** По калибровке: максимальная высота, где были прыжки (кратно 15), без веса. */
-    fun fromCalibration(logs: List<Log>, current: State?): State {
+    fun fromCalibration(logs: List<Log>, current: State?, adaptive: Boolean = true): State {
         val h = logs.filter { it.reps > 0 }.maxOfOrNull { it.heightCm } ?: current?.heightCm ?: 60
-        return State(snapHeight(h))
+        val base = State(snapHeight(h))
+        val last = logs.lastOrNull() ?: return base
+        if (!adaptive || last.heightCm != h || last.weightKg < 0f) return base
+        return when {
+            exceedsPlan(last.reps, MAX_REPS) -> onSuccess(base.copy(reps = MAX_REPS))
+            exceedsPlan(last.reps, MIN_REPS) -> base.copy(reps = MAX_REPS)
+            else -> base
+        }
     }
 
     fun describe(s: State): String =

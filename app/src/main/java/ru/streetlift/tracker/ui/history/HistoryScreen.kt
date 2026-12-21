@@ -350,6 +350,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
     editSet?.let { log ->
         SetEditDialog(
             log = log,
+            onRecalculate = { vm.updateSet(log) },
             stages = stages.filter { it.groupKey == ru.streetlift.tracker.domain.StageGroups.groupForName(log.exerciseName) },
             onDismiss = { editSet = null },
             onSave = {

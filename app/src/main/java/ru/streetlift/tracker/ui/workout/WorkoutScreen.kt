@@ -269,7 +269,7 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
                                             "${sideLetter(it.side)} ${bandWeight(it.weightKg)} × ${it.reps} · RIR ${Fmt.rirValue(it.rir)}"
                                         }
                                     } else if (log.heightCm != null) {
-                                        "${log.heightCm} см · ${bandWeight(log.weightKg)} × ${log.reps}"
+                                        "${log.heightCm} см · ${bandWeight(log.weightKg)} × ${log.reps} · ${Fmt.rirValue(log.rir)}"
                                     } else {
                                         "${bandWeight(log.weightKg)} × ${log.reps}${if (log.isSeconds) " с" else ""} · ${Fmt.rirValue(log.rir)}"
                                     },

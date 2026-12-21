@@ -49,7 +49,7 @@ fun SetEditDialog(
     scale: ru.streetlift.tracker.domain.LoadScale? = null,
     /** Вторая сторона того же подхода (у односторонних). */
     log2: SetLogEntity? = null,
-    onRecalculate: (() -> Unit)? = null,
+    recalculateOnSave: Boolean = false,
     stages: List<ru.streetlift.tracker.data.db.StageEntity> = emptyList(),
 ) {
     // Стороны по порядку: левая, затем правая; открывается та, что передана первой
@@ -138,9 +138,6 @@ fun SetEditDialog(
                         FilterChip(selected = rirs[sel] == v, onClick = { rirs[sel] = v }, label = { Text(Fmt.rirValue(v)) })
                     }
                 }
-                if (onRecalculate != null) {
-                    TextButton(onClick = { onDismiss(); onRecalculate() }) { Text("Пересчитать по сохранённым данным") }
-                }
                 TextButton(onClick = { confirmDelete = true }) {
                     Text("Удалить подход", color = MaterialTheme.colorScheme.error)
                 }
@@ -154,12 +151,12 @@ fun SetEditDialog(
                         logs.forEachIndexed { i, l ->
                             val w = parsedW[i]!!
                             val updated = l.copy(
-                                weightKg = ProgressionEngine.roundWeight(w).let { scale?.snapManual(it) ?: it },
+                                weightKg = if (weights[i] == Fmt.weightValue(l.weightKg)) l.weightKg else ProgressionEngine.roundWeight(w).let { scale?.snapManual(it) ?: it },
                                 reps = parsedR[i]!!,
                                 rir = rirs[i],
                                 leverageStage = leverage[i],
                             )
-                            if (updated != l) onSave(updated)
+                            if (recalculateOnSave || updated != l) onSave(updated)
                         }
                         onDismiss()
                     }

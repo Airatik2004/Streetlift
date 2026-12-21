@@ -509,7 +509,8 @@ private fun CalibrationDialog(
                     Column(Modifier.weight(1f)) {
                         Text("Разгрузка на следующей тренировке", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "только это упражнение: подходы −50%, RIR от 3 до 0",
+                            if (exercise.isJump) "3 × 3 без веса, высота на 15 см ниже"
+                            else "Вес на шаг ниже, подходы −50%, RIR от 3 до 0",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -610,7 +610,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             val originalLogs = if (session.id == edited.id) before.linkedTo(session.dayId) else logs
             val messages = mutableListOf<String>()
             val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
-            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR, ReserveRule.ADAPTIVE).map { rule ->
+            legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR, ReserveRule.ADAPTIVE, ReserveRule.SET_LOAD_127).map { rule ->
                 progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
             }
             if (old.isJump) {
@@ -714,7 +714,7 @@ class WorkoutRepository(private val db: AppDatabase) {
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
         logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.SET_LOAD,
-        jumpRule: Jumps.Rule = Jumps.Rule.CURRENT,
+        jumpRule: Jumps.Rule = if (reserveRule == ReserveRule.SET_LOAD_127) Jumps.Rule.HEIGHT_127 else Jumps.Rule.CURRENT,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -726,7 +726,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             val planned = ex.plannedDeload(s.deloadEvery, session.isDeload)
             // Плохое самочувствие — тренировка как разгрузка: веса и прогрессия не меняются
             val wasDeload = planned || ex.emergencyDeloadNext || session.readiness == READINESS_BAD
-            val liveWeights = reserveRule == ReserveRule.SET_LOAD
+            val liveWeights = reserveRule.liveWeights
             val accelerate = (liveWeights || reserveRule == ReserveRule.ADAPTIVE) && !wasDeload &&
                 !session.afterPause && session.readiness != READINESS_MID &&
                 exLogs.size == logs.count { it.exerciseId == ex.id } &&
@@ -747,10 +747,28 @@ class WorkoutRepository(private val db: AppDatabase) {
                     if (jl.isEmpty()) st to "прыжков нет — калибровка на следующей"
                     else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st, accelerate).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
                 } else ru.streetlift.tracker.domain.Jumps.next(st, jl, wasDeload, accelerate).let { it.state to it.message }
+                var updated = newState?.let { ex.withJump(it) } ?: ex
+                val worked = exLogs.isNotEmpty() && ex.mode == ExerciseMode.ACTIVE
+                val track = reserveRule == ReserveRule.SET_LOAD && jumpRule == Jumps.Rule.CURRENT && jl.isNotEmpty()
+                if (track) {
+                    // Сравниваем прыжки только на той же высоте, в том же коридоре и с тем же весом.
+                    val samePlan = worked && !wasDeload && st != null && newState != null &&
+                        st.heightCm == newState.heightCm && st.range == newState.range && st.weightKg == newState.weightKg
+                    val atWork = if (samePlan) exLogs.filter {
+                        it.heightCm == updated.heightCm && it.weightKg == updated.weightKg
+                    } else emptyList()
+                    val score = if (atWork.isEmpty()) null else ProgressionEngine.score(
+                        atWork.map { SetResult(it.weightKg, it.reps, it.rir) }
+                    )
+                    val streak = if (samePlan) ProgressionEngine.declineCount(ex.toState(), updated.weightKg,
+                        score, jl.size < Jumps.SETS) else 0
+                    updated = updated.copy(lastScore = score, lastScoreWeight = score?.let { updated.weightKg },
+                        declineStreak = if (streak >= 2) 0 else streak, emergencyDeloadNext = streak >= 2)
+                }
                 val action = when {
                     newState == null || jl.isEmpty() -> "Держим"
                     st == null -> "Начинаем рабочие подходы"
-                    newState.deloadNext -> "Разгрузка"
+                    updated.emergencyDeloadNext -> "Разгрузка"
                     newState.heightCm > st.heightCm -> "Увеличиваем высоту"
                     newState.heightCm < st.heightCm -> "Уменьшаем высоту"
                     newState.weightKg > st.weightKg -> "Увеличиваем вес"
@@ -759,14 +777,17 @@ class WorkoutRepository(private val db: AppDatabase) {
                     newState.reps < st.reps -> "Уменьшаем повторы"
                     else -> "Держим"
                 }
-                lines += "• ${ex.name}: $action — $msg"
-                val worked = exLogs.isNotEmpty() && ex.mode == ExerciseMode.ACTIVE
+                val detail = if (track && updated.emergencyDeloadNext && newState != null) {
+                    val (sets, reps, plan) = Jumps.plan(newState, true)
+                    "два спада подряд → ${plan.heightCm} см без веса, $sets × $reps. Затем ${Jumps.describe(newState)}"
+                } else msg
+                lines += "• ${ex.name}: $action — $detail"
                 var sessions = ex.deloadSessions
                 if (worked) {
                     sessions += 1
-                    if (s.deloadEvery > 0 && sessions >= s.deloadEvery || session.isDeload) sessions = 0
+                    if (s.deloadEvery > 0 && sessions >= s.deloadEvery || session.isDeload || (track && ex.emergencyDeloadNext)) sessions = 0
                 }
-                return@map (newState?.let { ex.withJump(it) } ?: ex).copy(deloadSessions = sessions, skipPlannedDeload = if (sessions == 0) null else ex.skipPlannedDeload)
+                return@map updated.copy(deloadSessions = sessions, skipPlannedDeload = if (sessions == 0) null else ex.skipPlannedDeload)
             }
             // Среднее самочувствие — подходов было на 1 меньше по плану, это не «спад»
             val engineState = if (session.readiness == READINESS_MID && ex.mode == ExerciseMode.ACTIVE && !wasDeload) {
@@ -1039,6 +1060,9 @@ class WorkoutRepository(private val db: AppDatabase) {
         var final = if (old != null && old.weightKg != fixed.weightKg) {
             fixed.copy(roundsAtWeight = 0, declineStreak = 0, lastScore = null, lastScoreWeight = null)
         } else fixed
+        if (old != null && fixed.isJump && old.heightCm != fixed.heightCm) {
+            final = final.copy(declineStreak = 0, lastScore = null, lastScoreWeight = null)
+        }
         if (old != null && old.leverageStage != fixed.leverageStage) {
             final = changeStage(old, final, fixed.leverageStage)
         }

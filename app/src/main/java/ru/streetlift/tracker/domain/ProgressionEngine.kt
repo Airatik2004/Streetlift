@@ -97,7 +97,11 @@ data class SessionPlan(
 )
 
 /** Старые правила нужны только для сверки плана при редактировании истории. */
-enum class ReserveRule { UNIFORM, BY_SET, FINAL_FAILURE, LINEAR, ADAPTIVE, SET_LOAD }
+enum class ReserveRule {
+    UNIFORM, BY_SET, FINAL_FAILURE, LINEAR, ADAPTIVE, SET_LOAD_127, SET_LOAD;
+
+    val liveWeights: Boolean get() = this == SET_LOAD || this == SET_LOAD_127
+}
 
 /** Перевыполнение минимум на 50%, с округлением порога вверх. */
 internal fun exceedsPlan(actual: Int, goal: Int) = goal > 0 && actual * 2L >= goal * 3L
@@ -194,7 +198,7 @@ object ProgressionEngine {
         val deload = globalDeload || state.emergencyDeloadNext
         return if (deload) {
             SessionPlan(
-                weightKg = state.weightKg,
+                weightKg = if (state.emergencyDeloadNext) config.scale.down(state.weightKg) else state.weightKg,
                 sets = deloadSets(baseSets),
                 repsMin = config.minReps,
                 repsMax = config.maxReps,
@@ -230,6 +234,12 @@ object ProgressionEngine {
     /** Оценка производительности: среднее (повторы + RIR) на подход. */
     fun score(sets: List<SetResult>): Float = sets.map { (it.reps + it.rir).toFloat() }.average().toFloat()
 
+    internal fun declineCount(state: PlanState, weight: Float, score: Float?, reduced: Boolean): Int {
+        val comparable = state.lastScoreWeight?.let { abs(it - weight) < 0.001f } == true
+        val declined = comparable && score != null && state.lastScore != null && score < state.lastScore - 0.01f
+        return if (declined || reduced) state.declineStreak + 1 else 0
+    }
+
     /**
      * Пересчёт плана упражнения на следующий круг.
      * @param wasDeload тренировка выполнялась в режиме разгрузки (плановой или аварийной)
@@ -248,11 +258,16 @@ object ProgressionEngine {
         if (sets.isEmpty()) {
             return ProgressionResult(state, Decision.NOT_PERFORMED, false, "не выполнялось — план без изменений")
         }
-        if (reserveRule == ReserveRule.SET_LOAD && !wasDeload) {
+        // Снижение между подходами действует до конца тренировки. При недоборе
+        // продолжаем считать динамику результата на рабочем весе, не обнуляя серию спадов.
+        val protectLoad = reserveRule == ReserveRule.SET_LOAD && state.mode == ExerciseMode.ACTIVE
+        val missed = protectLoad && !wasDeload && sets.any { it.reps < config.minReps }
+        if (reserveRule.liveWeights && !wasDeload && !missed) {
             val goal = sessionPlan(config, state, false).targetReps
             val last = sets.last()
             val range = config.minReps..config.maxReps
-            val kg = config.scale.afterSet(last.weightKg, last.reps, range, allowAcceleration)
+            val proposed = config.scale.afterSet(last.weightKg, last.reps, range, allowAcceleration)
+            val kg = if (protectLoad) max(state.weightKg, proposed) else proposed
             val calibration = state.mode == ExerciseMode.CALIBRATION
             // Если вес уже подобран между подходами, не повышаем его второй раз по сумме.
             val adjusted = sets.zipWithNext().any { (a, b) ->
@@ -278,7 +293,11 @@ object ProgressionEngine {
             return finishCalibration(config, sets, adaptive, stageCeilingEligible)
         }
 
-        val work = workingWeight(sets)
+        val work = when {
+            !protectLoad -> workingWeight(sets)
+            missed || wasDeload -> state.weightKg
+            else -> max(state.weightKg, workingWeight(sets))
+        }
 
         if (wasDeload) {
             val next = state.copy(
@@ -297,7 +316,7 @@ object ProgressionEngine {
         val planned = state.plannedSets.coerceAtLeast(1)
         val minAchieved = sets.minOf { it.reps }
         // Финальный отказ не является признаком утомления. Повторы учитываем во всех подходах.
-        val linear = reserveRule == ReserveRule.LINEAR || reserveRule == ReserveRule.ADAPTIVE || reserveRule == ReserveRule.SET_LOAD
+        val linear = reserveRule == ReserveRule.LINEAR || reserveRule == ReserveRule.ADAPTIVE || reserveRule.liveWeights
         val finalFailure = linear || reserveRule == ReserveRule.FINAL_FAILURE
         val checked = if (finalFailure) sets.dropLast(1) else sets
         val zeroRir = checked.count { it.rir == 0 }
@@ -320,7 +339,9 @@ object ProgressionEngine {
         val reserveOk = shortfall <= 1 && checked.indices.all { i ->
             checked[i].rir >= minOf(config.targetRirMin, goals[i])
         }
-        val reachedTop = sets.size >= planned && sets.all { it.reps >= config.maxReps }
+        val reachedTop = sets.size >= planned && sets.all {
+            it.reps >= config.maxReps && (!protectLoad || it.weightKg >= work)
+        }
         val last = sets.last().reps
         val accelerate = adaptive && sets.size >= planned && reserveOk && !fatigue &&
             sets.all { it.reps >= target.targetReps && abs(it.weightKg - work) < 0.01f } &&
@@ -329,14 +350,10 @@ object ProgressionEngine {
         val allMax = (reachedTop && reserveOk) || skipToLoad
 
         // Детектор падения показателей (2 круга подряд → аварийная разгрузка)
-        val score = score(sets)
-        val prevScore = state.lastScore
-        val prevWeight = state.lastScoreWeight
-        val comparable = prevScore != null && prevWeight != null && abs(prevWeight - work) < 0.001f
-        // Подходов сделано меньше плана (убраны вручную / не доделаны) — тоже сигнал утомления
+        val atWork = if (protectLoad) sets.filter { abs(it.weightKg - work) < 0.001f } else sets
+        val score = if (atWork.isEmpty()) null else score(atWork)
         val reduced = sets.size < planned
-        val declined = (comparable && score < prevScore!! - 0.01f) || reduced
-        var streak = if (declined) state.declineStreak + 1 else 0
+        var streak = declineCount(state, work, score, reduced)
         var emergency = false
         if (streak >= 2) {
             emergency = true
@@ -344,13 +361,13 @@ object ProgressionEngine {
         }
 
         // Поиск плато: сумма повторов на одном весе не растёт PLATEAU_ROUNDS тренировок подряд
-        val total = sets.sumOf { it.reps }
+        val total = atWork.sumOf { it.reps }
         val sameWeight = state.lastScoreWeight != null && abs(state.lastScoreWeight - work) < 0.001f
         val best = if (sameWeight) state.bestTotal else null
         val improved = best == null || total > best
         val stall = if (improved) 0 else state.stallRounds + 1
         val newBest = if (best == null) total else max(best, total)
-        val plateau = !accelerate && !allMax && !fatigue && !reduced && !emergency && stall >= PLATEAU_ROUNDS
+        val plateau = !protectLoad && !accelerate && !allMax && !fatigue && !reduced && !emergency && stall >= PLATEAU_ROUNDS
 
         val next: PlanState
         val decision: Decision
@@ -491,7 +508,10 @@ object ProgressionEngine {
             }
         }
 
-        val fullMsg = if (emergency) "$msg. Показатели падают 2 цикла подряд → следующий цикл — разгрузка для упражнения" else msg
+        val fullMsg = if (emergency) {
+            val lighter = sessionPlan(config, next, false)
+            "Два спада подряд → разгрузка на ${Fmt.weight(lighter.weightKg)}, ${lighter.sets} подх. Затем вернём ${Fmt.weight(next.weightKg)}"
+        } else msg
         return ProgressionResult(next, decision, emergency, fullMsg)
     }
 

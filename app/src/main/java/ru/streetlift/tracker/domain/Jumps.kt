@@ -85,7 +85,7 @@ object Jumps {
     }
 
     /** Предыдущие правила нужны только для сверки сохранённого плана при правке истории. */
-    enum class Rule { WEIGHTS_123, HEIGHT_124, CURRENT }
+    enum class Rule { WEIGHTS_123, HEIGHT_124, HEIGHT_127, CURRENT }
 
     data class Log(val heightCm: Int, val weightKg: Float, val reps: Int)
 
@@ -123,7 +123,7 @@ object Jumps {
         for ((index, log) in logs.withIndex()) {
             val work = active.state
             val next = when {
-                rule == Rule.CURRENT && log.heightCm == work.heightCm && log.weightKg == MAX_KG &&
+                (rule == Rule.CURRENT || rule == Rule.HEIGHT_127) && log.heightCm == work.heightCm && log.weightKg == MAX_KG &&
                     log.reps >= work.fastReps -> State(work.heightCm + STEP_CM)
                 index == active.start -> fallback(work, log)
                 else -> null
@@ -185,6 +185,10 @@ object Jumps {
         val kg = when {
             last.heightCm != height -> work.weightKg
             legacy123 -> legacyLoad.afterSet(last.weightKg, last.reps, standardRange, canRaise).coerceIn(0f, LEGACY_MAX_KG)
+            rule == Rule.CURRENT && !calibration -> {
+                if (sets.any { it.reps < range.first }) work.weightKg
+                else maxOf(work.weightKg, afterSet(last, range, canRaise))
+            }
             else -> afterSet(last, range, canRaise)
         }
         val closed = !calibration && full && sets.all {

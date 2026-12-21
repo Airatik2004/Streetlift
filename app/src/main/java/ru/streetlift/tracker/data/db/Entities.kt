@@ -306,7 +306,8 @@ data class ExerciseEntity(
 
     /** Шкала нагрузки: резины текущего набора → свой вес → +шаг. */
     val loadScale: ru.streetlift.tracker.domain.LoadScale
-        get() = ru.streetlift.tracker.domain.LoadScale(weightStep, if (allowBands) ru.streetlift.tracker.domain.Bands.ladder() else emptyList())
+        get() = if (isJump) ru.streetlift.tracker.domain.Jumps.load
+        else ru.streetlift.tracker.domain.LoadScale(weightStep, if (allowBands) ru.streetlift.tracker.domain.Bands.ladder() else emptyList())
 
     /** Коридор повторов с учётом сдвига после второго плато на одном весе: 6–10 → 5–8. */
     val effMinReps: Int get() = if (repShift > 0 && !isSeconds) (minReps - 1).coerceAtLeast(1) else minReps

@@ -3,7 +3,9 @@ package ru.streetlift.tracker.domain
 /**
  * Прыжки на тумбу. Высота меняется только шагом 15 см (тумбы 15/30/45/60 ставятся друг на друга).
  *
- * Текущий план: подбор веса на выбранной высоте, от 0 до 15 кг, шаг 1,25 кг.
+ * Текущий план: 0 → 3 → 6 → 9 кг. Четыре подхода по 5+ с 9 кг дают +15 см без веса на следующей тренировке.
+ * Если первый подход без веса не получился, возвращаемся на 15 см ниже с 9 кг в коридор 5–8.
+ * Новая попытка — только после 9+ в каждом подходе этого коридора с 9 кг.
  * Ниже описаны старые правила для проверки снимков до перехода на подбор веса.
  *
  * Не взял новую высоту X — блок «пробивки» весом между двумя контрольными точками:
@@ -24,8 +26,12 @@ object Jumps {
     const val MAX_REPS = 5
     const val STEP_CM = 15
     const val MIN_CM = 15
-    const val WEIGHT_STEP = 1.25f
-    const val MAX_KG = 15f
+    const val WEIGHT_STEP = 3f
+    const val MAX_KG = 9f
+    private val standardRange = MIN_REPS..MAX_REPS
+    private val returnRange = 5..8
+    private const val LEGACY_STEP = 1.25f
+    private const val LEGACY_MAX_KG = 15f
 
     /** Веса заходов блока: 0 — первый блок на этой высоте, 1 — повторный, 2+ — дальше. */
     val BLOCK_WEIGHTS: List<List<Float>> = listOf(
@@ -65,45 +71,107 @@ object Jumps {
         val retryKg: Float? = null,
         /** Следующая тренировка прыжков — разгрузка (усталость). */
         val deloadNext: Boolean = false,
-    )
+    ) {
+        // В старых блоках с plateauCm всегда заполнен blockCm. Их снимки читаются по прежним правилам.
+        val returning: Boolean get() = plateauCm == heightCm + STEP_CM && blockCm == null
+        val range: IntRange get() = if (returning) returnRange else standardRange
+        val requiredReps: Int get() = if (returning) returnRange.last + 1 else MAX_REPS
+        fun heightHint(): String = "Для ${heightCm + STEP_CM} см нужно $requiredReps+ в каждом подходе с ${Fmt.weight(MAX_KG)}"
+
+        fun forPlan(): State = copy(weightKg = snapWeight(weightKg), reps = reps.coerceIn(range))
+    }
 
     data class Log(val heightCm: Int, val weightKg: Float, val reps: Int)
 
     data class Result(val state: State, val message: String)
 
-    private val load = LoadScale(WEIGHT_STEP, emptyList())
+    val load = LoadScale(WEIGHT_STEP, emptyList())
+    private val legacyLoad = LoadScale(LEGACY_STEP, emptyList())
 
-    fun afterSet(kg: Float, actual: Int, canRaise: Boolean): Float =
-        load.afterSet(kg, actual, MIN_REPS..MAX_REPS, canRaise).coerceIn(0f, MAX_KG)
+    /** Приводим только план к новой шкале. Старые положительные веса начинаются с +3 кг. */
+    fun snapWeight(kg: Float): Float =
+        if (kg <= 0f) 0f else load.snapManual(kg.coerceAtMost(MAX_KG)).coerceAtLeast(WEIGHT_STEP)
 
-    /** Высоту задаёт пользователь. Старые блоки по высоте нужны для восстановления истории. */
-    fun byWeight(current: State?, logs: List<Log>, calibration: Boolean, deload: Boolean, canRaise: Boolean): Result {
-        val base = current ?: State(60)
+    fun lighter(kg: Float): Float = ((kotlin.math.ceil(kg / WEIGHT_STEP) - 1f) * WEIGHT_STEP).coerceIn(0f, MAX_KG)
+    fun heavier(kg: Float): Float = ((kotlin.math.floor(kg / WEIGHT_STEP) + 1f) * WEIGHT_STEP).coerceIn(0f, MAX_KG)
+
+    private fun afterSet(last: Log, range: IntRange, canRaise: Boolean): Float = when {
+        last.reps < range.first -> lighter(last.weightKg)
+        canRaise && exceedsPlan(last.reps, range.last) -> heavier(last.weightKg)
+        else -> snapWeight(last.weightKg)
+    }
+
+    /** Первая попытка на высоте без веса. В коридоре 5–8 повторно высоту не снижаем. */
+    private fun fallback(base: State, first: Log): State? {
+        if (base.returning || base.weightKg != 0f || first.weightKg != 0f || first.reps >= MIN_REPS ||
+            first.heightCm != base.heightCm || first.heightCm - STEP_CM < MIN_CM) return null
+        return State(first.heightCm - STEP_CM, MAX_KG, returnRange.first, plateauCm = first.heightCm)
+    }
+
+    /** Пересчитываем от первой записи, чтобы правки и отмена подхода сразу меняли предложение. */
+    fun nextSet(base: SessionPlan, state: State?, logs: List<Log>, canRaise: Boolean): SessionPlan {
+        val last = logs.lastOrNull() ?: return base
+        val back = if (canRaise && !base.isCalibration && !base.isDeload && state != null)
+            fallback(state, logs.first()) else null
+        if (back != null) {
+            val kg = if (logs.size == 1) back.weightKg else afterSet(last, back.range, canRaise)
+            return base.copy(heightCm = back.heightCm, weightKg = kg, repsMin = back.range.first,
+                repsMax = back.range.last, targetReps = back.reps)
+        }
+        return base.copy(heightCm = last.heightCm.takeIf { it > 0 } ?: base.heightCm,
+            weightKg = afterSet(last, base.repsMin..base.repsMax, canRaise))
+    }
+
+    /** Старую шкалу используем только для проверки снимков при редактировании истории. */
+    fun byWeight(
+        current: State?, logs: List<Log>, calibration: Boolean, deload: Boolean, canRaise: Boolean,
+        legacy123: Boolean = false,
+    ): Result {
+        val saved = current ?: State(60)
+        val base = if (legacy123) saved else saved.forPlan()
         if (logs.isEmpty()) return Result(base, "прыжков нет — план тот же")
         if (deload && !calibration) {
             val next = base.copy(deloadNext = false)
             return Result(next, "разгрузка — дальше ${describe(next)}")
         }
-        val last = logs.last()
-        val height = if (calibration) snapHeight(last.heightCm.takeIf { it > 0 } ?: base.heightCm) else base.heightCm
-        val goal = if (calibration) MIN_REPS else base.reps
-        val sameHeight = last.heightCm == height
-        val kg = if (sameHeight) afterSet(last.weightKg, last.reps, canRaise) else base.weightKg
-        val closed = !calibration && logs.size >= SETS && logs.all {
-            it.heightCm == height && it.weightKg == base.weightKg && it.reps >= goal && !exceedsPlan(it.reps, MAX_REPS)
+        val back = if (!legacy123 && !calibration && canRaise) fallback(base, logs.first()) else null
+        val work = back ?: base
+        // В день возврата засчитываем подходы 2–4. В следующую тренировку нужны все четыре.
+        val sets = if (back == null) logs else logs.drop(1)
+        if (sets.isEmpty()) return Result(work, "возвращаемся на ${describe(work)}")
+        val last = sets.last()
+        val height = if (calibration) snapHeight(last.heightCm.takeIf { it > 0 } ?: work.heightCm) else work.heightCm
+        val goal = if (calibration) MIN_REPS else work.reps
+        val range = if (legacy123 || calibration) standardRange else work.range
+        val full = logs.size >= SETS
+        val required = work.requiredReps
+        if (!legacy123 && !calibration && canRaise && full && sets.all {
+                it.heightCm == height && it.weightKg == MAX_KG && it.reps >= required
+            }) {
+            val next = State(height + STEP_CM)
+            return Result(next, "${sets.size} × $required+ с ${Fmt.weight(MAX_KG)} → ${describe(next)} без веса")
+        }
+        val kg = when {
+            last.heightCm != height -> work.weightKg
+            legacy123 -> legacyLoad.afterSet(last.weightKg, last.reps, standardRange, canRaise).coerceIn(0f, LEGACY_MAX_KG)
+            else -> afterSet(last, range, canRaise)
+        }
+        val closed = !calibration && full && sets.all {
+            it.heightCm == height && it.weightKg == work.weightKg && it.reps >= goal && !exceedsPlan(it.reps, range.last)
         }
         val next = when {
-            closed && goal < MAX_REPS -> State(height, kg, goal + 1)
-            closed && canRaise && kg < MAX_KG -> State(height, (kg + WEIGHT_STEP).coerceAtMost(MAX_KG), MIN_REPS)
+            closed && goal < range.last -> State(height, kg, goal + 1)
+            closed && canRaise && legacy123 && kg < LEGACY_MAX_KG -> State(height, legacyLoad.up(kg).coerceAtMost(LEGACY_MAX_KG))
+            closed && canRaise && !legacy123 && kg < MAX_KG -> State(height, heavier(kg), range.first)
             else -> State(height, kg, goal)
-        }
-        return Result(next, "последний подход ${last.reps} при диапазоне $MIN_REPS–$MAX_REPS → ${describe(next)}")
+        }.let { if (!legacy123 && !calibration && work.returning) it.copy(plateauCm = work.plateauCm) else it }
+        return Result(next, "последний подход ${last.reps} при диапазоне ${range.first}–${range.last} → ${describe(next)}")
     }
 
     /** План тренировки: подходы, прыжков в подходе, высота и вес. Разгрузка — ниже и без веса. */
     fun plan(s: State, deload: Boolean): Triple<Int, Int, State> =
         if (deload) Triple(3, MIN_REPS, s.copy(heightCm = (s.heightCm - STEP_CM).coerceAtLeast(MIN_CM), weightKg = 0f, reps = MIN_REPS))
-        else Triple(SETS, s.reps, s)
+        else s.forPlan().let { Triple(SETS, it.reps, it) }
 
     /** Высота и вес шага [step] блока [block] при цели [target]. */
     fun stepPlan(target: Int, block: Int, step: Int): Pair<Int, Float> {
@@ -194,7 +262,7 @@ object Jumps {
         // Новый вес не пошёл — откат на прошлый вес, потом промежуточный
         val failedKg = s.retryKg ?: s.weightKg
         val base = if (s.retryKg != null) s.weightKg else prevWeight(s)
-        val mid = Math.round((base + failedKg) / 2f / WEIGHT_STEP) * WEIGHT_STEP
+        val mid = Math.round((base + failedKg) / 2f / LEGACY_STEP) * LEGACY_STEP
         if (failedKg > 0f && mid > base + 0.01f && mid < failedKg - 0.01f && !s.rollback) {
             val n = s.copy(
                 fails = 1, rollback = true, weightKg = base, reps = MAX_REPS,
@@ -226,7 +294,8 @@ object Jumps {
                 s.retryKg != null -> " (промежуточный)"
                 else -> ""
             } +
-            (s.plateauCm?.let { " · блок ${s.block + 1}, шаг ${s.step + 1} из ${blockSteps(s.block)}, цель $it см" } ?: "") +
+            (if (s.returning) " · ${returnRange.first}–${returnRange.last} · ${s.heightHint()}"
+            else s.plateauCm?.let { " · блок ${s.block + 1}, шаг ${s.step + 1} из ${blockSteps(s.block)}, цель $it см" } ?: "") +
             (if (s.deloadNext) " · сначала разгрузка" else "")
 }
 
@@ -242,8 +311,9 @@ fun jumpPlan(state: Jumps.State?, base: SessionPlan): SessionPlan {
         )
     }
     val (sets, reps, s) = Jumps.plan(state, base.isDeload || state.deloadNext)
+    val range = if (base.isDeload || state.deloadNext) Jumps.MIN_REPS..Jumps.MAX_REPS else s.range
     return base.copy(
-        weightKg = s.weightKg, sets = sets, repsMin = Jumps.MIN_REPS, repsMax = Jumps.MAX_REPS, targetReps = reps,
+        weightKg = s.weightKg, sets = sets, repsMin = range.first, repsMax = range.last, targetReps = reps,
         rirMin = 2, rirMax = 2, heightCm = s.heightCm, isDeload = base.isDeload || state.deloadNext,
         isEmergencyDeload = base.isEmergencyDeload || (state.deloadNext && !base.isDeload),
     )

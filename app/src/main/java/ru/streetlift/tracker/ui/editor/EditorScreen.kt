@@ -809,7 +809,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
         }
         if (e.mode != ExerciseMode.CALIBRATION) {
             Text(
-                (if (plan.isPeakTarget) "На пике · ${Fmt.weight(plan.weightKg)}" else if (e.isJump) "Сейчас: ${e.jumpState?.let { ru.streetlift.tracker.domain.Jumps.describe(it) } ?: "высота не задана"}"
+                (if (plan.isPeakTarget) "На пике · ${Fmt.weight(plan.weightKg)}" else if (e.isJump) "Сейчас: ${e.jumpState?.let { ru.streetlift.tracker.domain.Jumps.describe(it.forPlan()) } ?: "высота не задана"}"
                 else "${Fmt.weight(plan.weightKg)} · цель ${plan.targetReps}+${if (e.isSeconds) " с" else ""}") +
                     (if (e.altSlot != null) " · через цикл" else ""),
                 style = MaterialTheme.typography.bodySmall,

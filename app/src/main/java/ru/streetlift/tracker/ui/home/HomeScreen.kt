@@ -582,7 +582,7 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
             )
         } else {
             Text(
-                if (e.isJump) "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${plan.targetReps} · ${plan.rirSummary(e.isSeconds)}"
+                if (e.isJump) "${plan.heightCm} см · ${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)} · ${plan.rirSummary(e.isSeconds)}"
                 else "${Fmt.weight(plan.weightKg)} · ${plan.sets} × ${Fmt.range(plan.repsMin, plan.repsMax)}${if (e.isSeconds) " с" else ""} · ${plan.rirSummary(e.isSeconds)}",
                 style = MaterialTheme.typography.bodyLarge,
             )
@@ -592,6 +592,9 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (normalPhase && !plan.isDeload && !plan.isEmergencyDeload) {
+                if (e.isJump) e.jumpState?.let {
+                    Text(it.heightHint(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 ru.streetlift.tracker.ui.editor.deloadInText(e, deloadEvery)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

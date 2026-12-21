@@ -101,7 +101,6 @@ object WorkoutPlanner {
     private fun nextPlan(session: SessionEntity, ex: ExerciseEntity, base: SessionPlan,
                          logs: List<SetLogEntity>, unilateral: Boolean): SessionPlan {
         val last = logs.lastOrNull() ?: return base
-        val height = if (ex.isJump) last.heightCm ?: base.heightCm else base.heightCm
         val pair = if (unilateral) logs.takeLast(2) else listOf(last)
         if (unilateral && (logs.size % 2 != 0 || pair.first().side == last.side ||
                 pair.first().setIndex != last.setIndex || pair.first().leverageStage != last.leverageStage)) {
@@ -111,11 +110,12 @@ object WorkoutPlanner {
         val weight = pair.minOf { it.weightKg }
         val canRaise = !base.isDeload && !session.isDeload && session.peakPhase == null &&
             !session.afterPause && session.readiness == 0 && pair.all { it.weightKg == weight }
-        val suggested = if (ex.isJump) Jumps.afterSet(weight, actual, canRaise)
-            else ex.loadScale.afterSet(weight, actual, base.repsMin..base.repsMax, canRaise)
+        if (ex.isJump) return Jumps.nextSet(base, ex.jumpState, logs.map {
+            Jumps.Log(it.heightCm ?: 0, it.weightKg, it.reps)
+        }, canRaise)
+        val suggested = ex.loadScale.afterSet(weight, actual, base.repsMin..base.repsMax, canRaise)
         val lift = Power.Lift.byId(ex.id)
-        return base.copy(weightKg = if (lift == null) suggested else suggested.coerceAtLeast(lift.bar),
-            heightCm = height)
+        return base.copy(weightKg = if (lift == null) suggested else suggested.coerceAtLeast(lift.bar))
     }
 
     fun compute(
@@ -185,7 +185,7 @@ object WorkoutPlanner {
             reps = pf?.reps ?: current?.plan?.targetReps ?: 0,
             rir = pf?.rir ?: current?.let { it.plan.rirForSet(setNumber, it.plannedCount, it.exercise.isSeconds) } ?: 2,
             stage = pf?.stage ?: prevLog?.leverageStage ?: current?.exercise?.leverageStage,
-            height = pf?.height ?: prevLog?.heightCm ?: current?.plan?.heightCm ?: if (current?.exercise?.isJump == true) 60 else null,
+            height = pf?.height ?: current?.plan?.heightCm ?: prevLog?.heightCm ?: if (current?.exercise?.isJump == true) 60 else null,
         )
         return PlanResult(
             session = session,

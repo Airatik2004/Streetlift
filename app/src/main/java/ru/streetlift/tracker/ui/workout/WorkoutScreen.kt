@@ -140,7 +140,7 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
 
     // Черновик ввода текущего подхода (сбрасывается при смене подхода)
     var weight by remember(ui.stepKey, ui.defaultWeight) { mutableFloatStateOf(ui.defaultWeight) }
-    var reps by remember(ui.stepKey) { mutableIntStateOf(ui.defaultReps) }
+    var reps by remember(ui.stepKey, ui.defaultReps) { mutableIntStateOf(ui.defaultReps) }
     var rir by remember(ui.stepKey, ui.defaultRir) { mutableIntStateOf(ui.defaultRir) }
     var height by remember(ui.stepKey, ui.defaultHeight) { mutableIntStateOf(ui.defaultHeight) }
     // То, что стоит в полях, нужно и кнопке «Следующий» в уведомлении
@@ -523,8 +523,8 @@ private fun WorkPanel(
         Stepper(
             label = "Вес",
             value = Fmt.weightValue(weight),
-            onMinus = { onWeight((weight - ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP).coerceAtLeast(0f)) },
-            onPlus = { onWeight((weight + ru.streetlift.tracker.domain.Jumps.WEIGHT_STEP).coerceAtMost(ru.streetlift.tracker.domain.Jumps.MAX_KG)) },
+            onMinus = { onWeight(ru.streetlift.tracker.domain.Jumps.lighter(weight)) },
+            onPlus = { onWeight(ru.streetlift.tracker.domain.Jumps.heavier(weight)) },
         )
     } else {
         ru.streetlift.tracker.ui.common.WeightStepper(

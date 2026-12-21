@@ -200,7 +200,7 @@ class TimerService : Service() {
         // Время в заголовке — обновляем раз в секунду
         val r = ActiveWorkout.result.value
         val key = "${st.running}|${st.finished}|${st.idle}|${st.label}|${st.info}|${st.totalMs}|${st.remainingSeconds}|" +
-            "${r?.stepKey}|${r?.current?.plan?.weightKg}|${r?.current?.plan?.heightCm}|${r?.resting}|${r?.doneSets}|${r?.plannedSets}|${r?.canUndo}|" +
+            "${r?.stepKey}|${r?.current?.plan?.weightKg}|${r?.current?.plan?.heightCm}|${r?.current?.plan?.repsMin}|${r?.resting}|${r?.doneSets}|${r?.plannedSets}|${r?.canUndo}|" +
             Stopwatch.state.value.let { "${it.active}|${it.running}|${it.countdown}|${it.seconds}" } + "|" +
             IntervalTimer.state.value.let { "${it.phase}|${it.round}|${it.running}|${it.remainingSeconds}" }
         // Во время отсчёта уведомление само тикает (chronometer), обновляем только при изменениях

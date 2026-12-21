@@ -63,7 +63,12 @@ fun SetEditDialog(
     var sel by remember(logs) { mutableIntStateOf(logs.indexOf(log).coerceAtLeast(0)) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val parsedW = weights.map { parseSignedFloat(it) }
+    val jump = log.exerciseName == ru.streetlift.tracker.data.db.JUMP_NAME && scale != null
+    val parsedW = weights.mapIndexed { i, value ->
+        parseSignedFloat(value)?.takeIf { kg ->
+            !jump || kg == logs[i].weightKg || (kg.isFinite() && kg == ru.streetlift.tracker.domain.Jumps.snapWeight(kg))
+        }
+    }
     val parsedR = repsList.mapIndexed { i, value -> ru.streetlift.tracker.timer.parseResult(value, logs[i].isSeconds) }
     val allValid = parsedW.all { it != null } && parsedR.all { it != null }
     val cur = logs[sel]
@@ -116,7 +121,7 @@ fun SetEditDialog(
                     OutlinedTextField(
                         value = weights[sel],
                         onValueChange = { weights[sel] = it },
-                        label = { Text("Вес, кг (+ отягощение, − резина)") },
+                        label = { Text(if (jump) "Вес, кг (0, 3, 6, 9)" else "Вес, кг (+ отягощение, − резина)") },
                         singleLine = true,
                         isError = parsedW[sel] == null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
@@ -151,7 +156,7 @@ fun SetEditDialog(
                         logs.forEachIndexed { i, l ->
                             val w = parsedW[i]!!
                             val updated = l.copy(
-                                weightKg = if (weights[i] == Fmt.weightValue(l.weightKg)) l.weightKg else ProgressionEngine.roundWeight(w).let { scale?.snapManual(it) ?: it },
+                                weightKg = if (weights[i] == Fmt.weightValue(l.weightKg) || (jump && w == l.weightKg)) l.weightKg else ProgressionEngine.roundWeight(w).let { scale?.snapManual(it) ?: it },
                                 reps = parsedR[i]!!,
                                 rir = rirs[i],
                                 leverageStage = leverage[i],

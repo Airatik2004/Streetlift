@@ -612,6 +612,11 @@ class WorkoutRepository(private val db: AppDatabase) {
             legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR, ReserveRule.ADAPTIVE).map { rule ->
                 progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
             }
+            if (old.isJump) {
+                val previous = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(),
+                    legacyJumpWeights = true).singleOrNull()
+                legacy = legacy + (previous ?: old)
+            }
             val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
             val summary = session.summary.lines().filterNot { it.startsWith("Рекорд:") }.map {
                 if (it.startsWith("• ${old.name}: ")) messages.firstOrNull() ?: it else it
@@ -707,6 +712,7 @@ class WorkoutRepository(private val db: AppDatabase) {
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
         logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.SET_LOAD,
+        legacyJumpWeights: Boolean = false,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
         return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
@@ -729,10 +735,12 @@ class WorkoutRepository(private val db: AppDatabase) {
             if (ex.isJump) {
                 // Прыжки: высота, вес и прыжки по своим правилам
                 val jl = exLogs.map { ru.streetlift.tracker.domain.Jumps.Log(it.heightCm ?: 0, it.weightKg, it.reps) }
-                val st = ex.jumpState
+                val st = ex.jumpState?.let {
+                    if (liveWeights && !legacyJumpWeights && jl.isNotEmpty()) it.forPlan() else it
+                }
                 val (newState, msg) = if (liveWeights && jl.isNotEmpty()) {
                     ru.streetlift.tracker.domain.Jumps.byWeight(st, jl, st == null || ex.mode == ExerciseMode.CALIBRATION,
-                        wasDeload, accelerate).let { it.state to it.message }
+                        wasDeload, accelerate, legacy123 = legacyJumpWeights).let { it.state to it.message }
                 } else if (st == null || ex.mode == ExerciseMode.CALIBRATION) {
                     if (jl.isEmpty()) st to "прыжков нет — калибровка на следующей"
                     else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st, accelerate).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
@@ -1021,7 +1029,8 @@ class WorkoutRepository(private val db: AppDatabase) {
             weightStep = if (e.weightStep > 0f) e.weightStep else 2.5f,
             weightKg = ProgressionEngine.roundWeight(e.weightKg),
             plannedSets = e.plannedSets.coerceIn(max(1, minSets - 1), maxSets),
-            targetReps = e.targetReps.coerceIn(minReps, maxReps),
+            targetReps = if (e.isJump) e.jumpState?.forPlan()?.reps ?: e.targetReps
+                else e.targetReps.coerceIn(minReps, maxReps),
         )
         val old = programDao.getExercise(e.id)
         // Вес изменён вручную — сравнение показателей начинаем заново

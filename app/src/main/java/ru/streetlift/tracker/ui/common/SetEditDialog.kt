@@ -79,7 +79,7 @@ fun SetEditDialog(
             title = "Удалить подход?",
             text = logs.joinToString("\n") { l ->
                 (sideName(l.side).takeIf { it.isNotEmpty() }?.let { "${it.replaceFirstChar(Char::uppercase)}: " } ?: "${l.exerciseName}: ") +
-                    "${Fmt.weight(l.weightKg)} × ${l.reps}, RIR ${Fmt.rirValue(l.rir)}"
+                    "${Fmt.weight(l.weightKg)} × ${l.reps} · ${Fmt.rirValue(l.rir)}"
             } + if (logs.size > 1) "\nУдалятся обе стороны." else "",
             confirm = "Удалить",
             onDismiss = { confirmDelete = false },

@@ -261,18 +261,9 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
                             if (log != null) {
                                 // Односторонние: «Л 8 / П 7»; отстающая сторона (разница ≥ 2) — оранжевым
                                 val l2 = row.log2
-                                val sided = log.side != null
                                 val gap = l2 != null && kotlin.math.abs(log.reps - l2.reps) >= 2
                                 Text(
-                                    if (sided) {
-                                        listOfNotNull(log, l2).joinToString("\n") {
-                                            "${sideLetter(it.side)} ${bandWeight(it.weightKg)} × ${it.reps} · RIR ${Fmt.rirValue(it.rir)}"
-                                        }
-                                    } else if (log.heightCm != null) {
-                                        "${log.heightCm} см · ${bandWeight(log.weightKg)} × ${log.reps} · ${Fmt.rirValue(log.rir)}"
-                                    } else {
-                                        "${bandWeight(log.weightKg)} × ${log.reps}${if (log.isSeconds) " с" else ""} · ${Fmt.rirValue(log.rir)}"
-                                    },
+                                    listOfNotNull(log, l2).joinToString("\n") { it.resultLine() },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (gap) ru.streetlift.tracker.ui.theme.WarnOrange else DeloadGreen,
                                 )
@@ -610,6 +601,14 @@ private fun HoldStopwatch(marks: List<Int>, cap: Int?, onResult: (Int) -> Unit) 
             }
         }
     }
+}
+
+private fun SetLogEntity.resultLine(): String = buildString {
+    side?.let { append(sideLetter(it)).append(' ') }
+    heightCm?.let { append("$it см · ") }
+    append("${bandWeight(weightKg)} × $reps")
+    if (isSeconds) append(" с")
+    append(" · ${Fmt.rirValue(rir)}")
 }
 
 /** «+10» / «−30 · Чёрная» — с названием резины. */

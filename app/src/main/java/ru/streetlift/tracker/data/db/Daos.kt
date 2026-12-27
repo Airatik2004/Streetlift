@@ -138,6 +138,10 @@ interface SessionDao {
     @Query("SELECT * FROM sessions ORDER BY startedAt")
     suspend fun getAllSessions(): List<SessionEntity>
 
+    @Query("SELECT MAX(l.loggedAt) FROM set_logs l JOIN sessions s ON s.id = l.sessionId " +
+        "WHERE l.exerciseName = :name AND l.reps > 0 AND s.finishedAt IS NOT NULL")
+    suspend fun lastPerformance(name: String): Long?
+
     @Query("SELECT COUNT(*) FROM set_logs WHERE exerciseName = :name AND leverageStage = :stage")
     suspend fun countSetsAtStage(name: String, stage: String): Int
 
@@ -261,3 +265,7 @@ data class LastAlt(val exerciseName: String, val roundNumber: Int) {
 
 /** Слот Дня 1 следующей тренировки: противоположный последнему сделанному; впервые — пистолетики. */
 fun nextAltSlot(last: LastAlt?): Int = last?.nextSlot ?: 0
+
+/** Если одна из двух тренировок ног на паузе, остаётся доступное упражнение. */
+fun availableSlot(exercises: List<ExerciseEntity>, preferred: Int): Int =
+    exercises.filterNot { it.mode.paused }.mapNotNull { it.altSlot }.distinct().singleOrNull() ?: preferred

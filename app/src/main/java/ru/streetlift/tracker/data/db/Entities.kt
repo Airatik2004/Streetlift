@@ -258,7 +258,7 @@ data class ExerciseEntity(
     }
 
     /** Есть ли упражнение в Дне 1, если «через цикл» выпал слот [slot] (0 пистолетики, 1 прыжки). */
-    fun activeInSlot(slot: Int): Boolean = altSlot == null || altSlot == slot
+    fun activeInSlot(slot: Int): Boolean = !mode.paused && (altSlot == null || altSlot == slot)
 
     val jumpState: ru.streetlift.tracker.domain.Jumps.State?
         get() = heightCm?.let {
@@ -290,7 +290,7 @@ data class ExerciseEntity(
 
     /** Разгружать ли на ближайшей тренировке (плановая своя или общая принудительная). */
     fun plannedDeload(every: Int, forced: Boolean): Boolean =
-        forced || (mode == ExerciseMode.ACTIVE && deloadDue(every) && skipPlannedDeload != true)
+        forced || (mode.working && deloadDue(every) && skipPlannedDeload != true)
 
     /** Сколько циклов до разгрузки (0 — сейчас). */
     fun cyclesToDeload(every: Int): Int = (every - cycleNo).coerceAtLeast(0)

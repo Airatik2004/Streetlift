@@ -196,6 +196,7 @@ class EditorViewModel(private val repo: WorkoutRepository) : ViewModel() {
         return PastBlock(first.cycleInMeso, prio(first.priority), days)
     }
 
+    fun setPaused(e: ExerciseEntity, pause: Boolean) = viewModelScope.launch { repo.setPaused(e.id, pause) }
     fun saveExercise(e: ExerciseEntity) = viewModelScope.launch { repo.saveExercise(e) }
     fun setAlternating(day: DayEntity, on: Boolean) = viewModelScope.launch { repo.updateDay(day.copy(alternating = on)) }
     fun setDeload(want: Boolean) = viewModelScope.launch { repo.setDeload(want) }
@@ -218,6 +219,8 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
     val s = ui.settings
 
     var confirmReset by remember { mutableStateOf(false) }
+    var pauseMenu by remember { mutableStateOf(false) }
+    var resume by remember { mutableStateOf<ExerciseEntity?>(null) }
     var editExercise by remember { mutableStateOf<ExerciseEntity?>(null) }
     var editBands by remember { mutableStateOf(false) }
 
@@ -303,6 +306,16 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                     )
                 }
             }
+            if (block == 0) item(key = "pause") {
+                val paused = ui.exercises.values.flatten().filter { it.mode.paused }.distinctBy { it.name }
+                Column {
+                    TextButton(onClick = { pauseMenu = true }) {
+                        Text("Пауза упражнений" + if (paused.isEmpty()) "" else " · ${paused.size}")
+                    }
+                    if (paused.isNotEmpty()) Text("На паузе · " + paused.joinToString { it.name },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             items(ui.days, key = { "d${block}_${it.id}" }) { day ->
                 val dayExercises = ui.exercises[day.id].orEmpty()
                 Card(Modifier.fillMaxWidth()) {
@@ -342,15 +355,16 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                                 block == 0 -> Peaking.phaseOn(s.peakEpochDay, workoutDay, s.peakSpanDays)
                                 else -> PeakPhase.NONE
                             }
+                            val available = ru.streetlift.tracker.data.db.availableSlot(dayExercises, slot)
                             val ordered = ru.streetlift.tracker.domain.ProgramOrder.order(
-                                day.position, dayExercises.filter { it.activeInSlot(active?.effectiveAltSlot ?: slot) }, priority,
+                                day.position, dayExercises.filter { it.activeInSlot(active?.effectiveAltSlot ?: available) }, priority,
                             ) { phase != PeakPhase.NONE && it.id in peakIds }
                             val preview = remember(ordered, day, active, s, phase, block) {
                                 cyclePreview(day, ordered, s, phase, active, block == 0)
                             }
                             ordered.forEach { e ->
                                 // Во втором цикле упражнение, которое было и в первом, показываем «на цикл вперёд»
-                                val ahead = block == 1 && e.activeInSlot(slot0)
+                                val ahead = block == 1 && e.activeInSlot(ru.streetlift.tracker.data.db.availableSlot(dayExercises, slot0))
                                 ExerciseRow(e, s, ahead, preview[e.id]) { editExercise = e }
                             }
                         }
@@ -410,6 +424,70 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
         }
     }
 
+    if (pauseMenu) {
+        val selected = resume
+        if (selected == null) {
+            AlertDialog(
+                onDismissRequest = { pauseMenu = false },
+                title = { Text("Пауза упражнений") },
+                text = {
+                    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                        Text(if (ui.active != null) "Изменить паузы можно после завершения тренировки."
+                            else "Включите паузу, чтобы убрать упражнение из тренировок. История и рабочий план сохранятся.",
+                            style = MaterialTheme.typography.bodySmall)
+                        ui.days.forEach { day ->
+                            Text(day.name, modifier = Modifier.padding(top = 14.dp),
+                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                            ui.exercises[day.id].orEmpty().forEach { e ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(e.name, style = MaterialTheme.typography.bodyMedium)
+                                        if (e.shareKey != null) Text("Для всех дней", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Switch(checked = e.mode.paused, enabled = ui.active == null,
+                                        onCheckedChange = { pause ->
+                                            if (pause) vm.setPaused(e, true) else resume = e
+                                        })
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { pauseMenu = false }) { Text("Готово") } },
+            )
+        } else {
+            val plan by androidx.compose.runtime.produceState<WorkoutRepository.ReturnPlan?>(null, selected) {
+                value = repo.returnPlan(selected)
+            }
+            AlertDialog(
+                onDismissRequest = { resume = null },
+                title = { Text("Вернуть упражнение?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(selected.name, fontWeight = FontWeight.SemiBold)
+                        plan?.let { result ->
+                            val next = result.exercise
+                            Text(result.days?.let { "С последнего выполнения прошло $it " +
+                                ru.streetlift.tracker.ui.home.plural(it.toInt(), "день", "дня", "дней") }
+                                ?: "В истории пока нет выполненных подходов.")
+                            Text(when {
+                                next.mode == ExerciseMode.CALIBRATION -> "На следующей тренировке — калибровка для подбора нагрузки."
+                                selected.weightKg != next.weightKg -> "Вес на шаг ниже · ${Fmt.weight(selected.weightKg)} → ${Fmt.weight(next.weightKg)}"
+                                else -> "Сохраняем прежний план · ${Fmt.weight(next.weightKg)}"
+                            }, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = plan != null && ui.active == null, onClick = {
+                        vm.setPaused(selected, false)
+                        resume = null
+                    }) { Text("Вернуть") }
+                },
+                dismissButton = { TextButton(onClick = { resume = null }) { Text("Отмена") } },
+            )
+        }
+    }
     if (confirmReset) {
         ConfirmDialog(
             title = "Сбросить программу?",
@@ -541,7 +619,11 @@ private fun CalibrationDialog(
                             weightKg = if (exercise.isJump) exercise.weightKg else w,
                             heightCm = if (exercise.isJump) height else exercise.heightCm,
                             leverageStage = stage,
-                            mode = if (calibrate || stageChanged) ExerciseMode.CALIBRATION else ExerciseMode.ACTIVE,
+                            mode = when {
+                                calibrate || stageChanged -> ExerciseMode.CALIBRATION
+                                exercise.mode == ExerciseMode.RETURNED -> ExerciseMode.RETURNED
+                                else -> ExerciseMode.ACTIVE
+                            },
                             emergencyDeloadNext = deload,
                             skipPlannedDeload = skipPlanned.takeIf { it },
                         ),
@@ -792,7 +874,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
         if (ahead) {
             // Разгрузка на цикл вперёд: сейчас её нет, а следующий цикл упражнения — N-й
             val nowDeload = s.forcedDeload || e.plannedDeload(s.deloadEvery, false)
-            if (e.mode == ExerciseMode.ACTIVE && !nowDeload && e.cycleNo == s.deloadEvery - 1) {
+            if (e.mode.working && !nowDeload && e.cycleNo == s.deloadEvery - 1) {
                 Tag("Разгрузка", ru.streetlift.tracker.ui.theme.DeloadGreen)
             }
         } else if (e.mode != ExerciseMode.CALIBRATION) {
@@ -835,7 +917,7 @@ private fun cyclePreview(
     val ids = session.peakIds?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
     val plans = exercises.mapNotNull { e ->
         val due = phase == PeakPhase.NONE && if (current) e.plannedDeload(s.deloadEvery, session.isDeload)
-            else e.mode == ExerciseMode.ACTIVE && !s.forcedDeload && e.cycleNo == s.deloadEvery - 1
+            else e.mode.working && !s.forcedDeload && e.cycleNo == s.deloadEvery - 1
         val state = if (current) e.toState() else e.toState().copy(emergencyDeloadNext = false)
         val plan = Peaking.resolve(e.toConfig(), state, e.type, due, phase,
             e.id in ids, s.bodyWeightKg, s.compTarget(e.id, e.name)) ?: return@mapNotNull null

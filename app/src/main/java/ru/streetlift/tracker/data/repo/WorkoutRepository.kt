@@ -8,6 +8,7 @@ import ru.streetlift.tracker.data.backup.BackupData
 import ru.streetlift.tracker.data.backup.BackupJson
 import ru.streetlift.tracker.data.backup.RollbackData
 import ru.streetlift.tracker.data.db.AppDatabase
+import ru.streetlift.tracker.data.db.availableSlot
 import ru.streetlift.tracker.data.db.DayEntity
 import ru.streetlift.tracker.data.db.ExerciseEntity
 import ru.streetlift.tracker.data.db.SessionEntity
@@ -156,6 +157,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         val phase = Peaking.phaseOn(s.peakEpochDay, today(), s.peakSpanDays)
         // Подготовка к пику после паузы ≥ 3 дней — первая тренировка на подход легче
         val afterPause = phase == PeakPhase.PRE_PEAK && s.missedDays(today()) >= Peaking.PAUSE_DAYS
+        val dayExercises = programDao.getExercisesForDay(day.id)
         sessionDao.insertSession(
             SessionEntity(
                 dayId = day.id,
@@ -173,8 +175,8 @@ class WorkoutRepository(private val db: AppDatabase) {
                 cycleInMeso = s.cycleInMeso,
                 readiness = readiness.coerceIn(0, 2),
                 // День 1: пистолетики или прыжки — то, что делалось давнее; фиксируется на всю тренировку
-                altSlot = if (programDao.getExercisesForDay(day.id).any { it.altSlot != null }) {
-                    ru.streetlift.tracker.data.db.nextAltSlot(sessionDao.getLastAlt())
+                altSlot = if (dayExercises.any { it.altSlot != null }) {
+                    availableSlot(dayExercises, ru.streetlift.tracker.data.db.nextAltSlot(sessionDao.getLastAlt()))
                 } else null,
             ),
         )
@@ -186,6 +188,8 @@ class WorkoutRepository(private val db: AppDatabase) {
         val days = programDao.getDays()
         val idx = plannedDayIndex(getSettings(), days, programDao.getAllExercises(), sessionDao.getAllSessions(), today())
         val day = days.getOrNull(idx) ?: return null
+        val exs = programDao.getExercisesForDay(day.id)
+        if (exs.isNotEmpty() && exs.all { it.mode.paused } && getSettings().power == null) return null
         return startSession(day.id)
     }
 
@@ -514,7 +518,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         if (today() <= d) return@withTransaction
         val ids = s.peakIds
         // После старта — новый мезоцикл у всех, пиковые упражнения уходят на калибровку
-        val recalibrate = programDao.getAllExercises().map {
+        val recalibrate = programDao.getAllExercises().filterNot { it.mode.paused }.map {
             if (it.id in ids) it.withState(ProgressionEngine.onStageChanged(it.toState())).copy(deloadSessions = 0, skipPlannedDeload = null)
             else it.copy(deloadSessions = 0, skipPlannedDeload = null)
         }
@@ -691,7 +695,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             )
             val now = programDao.getAllExercises().associateBy { it.id }
             val restored = snap.linkToDay(session.dayId, now.values.toList()).exercises.mapNotNull { old ->
-                now[old.id]?.takeIf { it.dayId == old.dayId && it.name == old.name }?.takeProgress(old)
+                now[old.id]?.takeIf { it.dayId == old.dayId && it.name == old.name && !old.mode.paused && !it.mode.paused }?.takeProgress(old)
             }
             if (restored.isNotEmpty()) {
                 programDao.updateExercises(restored)
@@ -748,7 +752,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                     else ru.streetlift.tracker.domain.Jumps.fromCalibration(jl, st, accelerate).let { it to "калибровка → ${ru.streetlift.tracker.domain.Jumps.describe(it)}" }
                 } else ru.streetlift.tracker.domain.Jumps.next(st, jl, wasDeload, accelerate).let { it.state to it.message }
                 var updated = newState?.let { ex.withJump(it) } ?: ex
-                val worked = exLogs.isNotEmpty() && ex.mode == ExerciseMode.ACTIVE
+                val worked = exLogs.isNotEmpty() && ex.mode.working
                 val track = reserveRule == ReserveRule.SET_LOAD && jumpRule == Jumps.Rule.CURRENT && jl.isNotEmpty()
                 if (track) {
                     // Сравниваем прыжки только на той же высоте, в том же коридоре и с тем же весом.
@@ -790,7 +794,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 return@map updated.copy(deloadSessions = sessions, skipPlannedDeload = if (sessions == 0) null else ex.skipPlannedDeload)
             }
             // Среднее самочувствие — подходов было на 1 меньше по плану, это не «спад»
-            val engineState = if (session.readiness == READINESS_MID && ex.mode == ExerciseMode.ACTIVE && !wasDeload) {
+            val engineState = if (session.readiness == READINESS_MID && ex.mode.working && !wasDeload) {
                 ex.toState().let { it.copy(plannedSets = (it.plannedSets - 1).coerceAtLeast(1)) }
             } else ex.toState()
             val result = ProgressionEngine.computeNext(
@@ -813,7 +817,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             )
             lines += "• ${ex.name}: ${result.actionLabel()} — ${result.message}"
             // Счётчик разгрузки упражнения: калибровка не считается
-            val worked = exLogs.isNotEmpty() && ex.mode == ExerciseMode.ACTIVE
+            val worked = exLogs.isNotEmpty() && ex.mode.working
             var sessions = ex.deloadSessions
             var skip = ex.skipPlannedDeload
             if (worked) {
@@ -828,7 +832,8 @@ class WorkoutRepository(private val db: AppDatabase) {
             val resultState = if (liveWeights && engineState.plannedSets != ex.plannedSets &&
                 result.decision == ru.streetlift.tracker.domain.Decision.DECREASE_WEIGHT)
                 result.state.copy(plannedSets = ex.plannedSets) else result.state
-            val next = ex.withState(resultState).copy(deloadSessions = sessions, skipPlannedDeload = skip)
+            val next = ex.withState(resultState).copy(deloadSessions = sessions, skipPlannedDeload = skip,
+                mode = if (worked && ex.mode == ExerciseMode.RETURNED) ExerciseMode.ACTIVE else resultState.mode)
             // Калибровка фиксирует и стадию последнего рабочего подхода
             if (ex.mode == ExerciseMode.CALIBRATION && exLogs.isNotEmpty()) {
                 val st = exLogs.last().leverageStage ?: ex.leverageStage
@@ -1036,6 +1041,43 @@ class WorkoutRepository(private val db: AppDatabase) {
                 weightStep = 2.5f, weightKg = 0f, plannedSets = 3, targetReps = 8,
             ),
         )
+    }
+
+    data class ReturnPlan(val days: Long?, val exercise: ExerciseEntity)
+
+    suspend fun returnPlan(e: ExerciseEntity): ReturnPlan {
+        val days = sessionDao.lastPerformance(e.name)?.let {
+            val date = java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            (today() - date.toEpochDay()).coerceAtLeast(0L)
+        }
+        // Четыре дня программы через день. Прыжки и пистолетики чередуются через цикл.
+        val normalGap = if (e.altSlot != null) 16L else 14L
+        val active = e.copy(mode = ExerciseMode.ACTIVE)
+        val next = when {
+            e.mode == ExerciseMode.PAUSED_CALIBRATION || (days != null && days > 28) ->
+                active.withState(ProgressionEngine.onStageChanged(active.toState())).copy(
+                    deloadSessions = 0, skipPlannedDeload = null)
+            e.mode == ExerciseMode.PAUSED_RETURNED -> active.copy(mode = ExerciseMode.RETURNED)
+            days == null || days <= normalGap -> active
+            else -> {
+                val kg = if (e.isJump) Jumps.lighter(e.weightKg) else e.loadScale.down(e.weightKg)
+                active.copy(mode = ExerciseMode.RETURNED, weightKg = kg, declineStreak = 0, lastScore = null, lastScoreWeight = null,
+                    bestTotal = null, stallRounds = 0, roundsAtWeight = 0, ceilingStreak = 0, stageCeiling = false)
+            }
+        }
+        return ReturnPlan(days, next)
+    }
+
+    suspend fun setPaused(id: Long, pause: Boolean) = db.withTransaction {
+        val e = programDao.getExercise(id) ?: return@withTransaction
+        if (e.mode.paused == pause || sessionDao.getActive() != null) return@withTransaction
+        val next = if (pause) e.copy(mode = when (e.mode) {
+            ExerciseMode.CALIBRATION -> ExerciseMode.PAUSED_CALIBRATION
+            ExerciseMode.RETURNED -> ExerciseMode.PAUSED_RETURNED
+            else -> ExerciseMode.PAUSED
+        }) else returnPlan(e).exercise
+        programDao.updateExercise(next)
+        syncShared(listOf(next))
     }
 
     /** Сохранение из редактора: план подстраивается под новые диапазоны. */
@@ -1301,7 +1343,7 @@ fun plannedDayIndex(
         .toSet()
     val done = exs.filter { it.dayId in doneDays }.map { it.id }.toSet()
     val sorted = days.sortedBy { it.position }
-    val perDay = sorted.map { d -> exs.filter { it.dayId == d.id }.map { it.id }.toSet() }
+    val perDay = sorted.map { d -> exs.filter { it.dayId == d.id && !it.mode.paused }.map { it.id }.toSet() }
     val pos = days[base].position
     val picked = Peaking.pickPeakDay(sorted.indexOfFirst { it.position == pos }.coerceAtLeast(0), perDay, s.peakIds, done)
     return days.indexOfFirst { it.id == sorted[picked].id }.coerceAtLeast(0)

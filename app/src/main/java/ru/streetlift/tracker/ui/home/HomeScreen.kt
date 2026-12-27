@@ -145,8 +145,9 @@ class HomeViewModel(private val repo: WorkoutRepository) : ViewModel() {
         val powerPreviews = if (!power) emptyList() else powerList.mapIndexed { i, p ->
             ExercisePreview(ru.streetlift.tracker.data.db.powerExercise(p.lift, day?.id ?: 0L, -10 + i), p.plan, p.label)
         }
+        val slot = ru.streetlift.tracker.data.db.availableSlot(exs, ru.streetlift.tracker.data.db.nextAltSlot(lastAlt))
         val previews = powerPreviews + if (day == null) emptyList() else ru.streetlift.tracker.domain.ProgramOrder.order(
-            day.position, exs.filter { it.dayId == day.id && it.activeInSlot(ru.streetlift.tracker.data.db.nextAltSlot(lastAlt)) }.sortedBy { it.position }, s.priority,
+            day.position, exs.filter { it.dayId == day.id && it.activeInSlot(slot) }.sortedBy { it.position }, s.priority,
         ) { phase != PeakPhase.NONE && it.id in peakIds }
             .map { ExercisePreview(it, (if (power) {
                     // Пауэр: основная программа в поддержке, в снижении и тонусе — не делается
@@ -171,7 +172,7 @@ class HomeViewModel(private val repo: WorkoutRepository) : ViewModel() {
             showWeightsHint = false,
             phase = phase,
             daysToStart = s.peakEpochDay?.let { it - today },
-            allExercises = exs.sortedWith(compareBy({ dayOrder[it.dayId] ?: 0 }, { it.position })),
+            allExercises = exs.filterNot { it.mode.paused }.sortedWith(compareBy({ dayOrder[it.dayId] ?: 0 }, { it.position })),
             missedDays = missed,
             peakDayShifted = idx != baseIdx,
             afterPause = afterPause,
@@ -420,7 +421,7 @@ fun HomeScreen(repo: WorkoutRepository, onOpenWorkout: (Long) -> Unit) {
                             PreviewRow(p, ui.globalDeload, s.deloadEvery, ui.phase == PeakPhase.NONE)
                         }
                         if (ui.previews.isEmpty()) {
-                            Text("В этом дне пока нет упражнений — добавьте их во вкладке «Цикл».")
+                            Text("Нет активных упражнений. Верните их в «Цикле» или пропустите день.")
                         }
 
                         if (ui.phase == PeakPhase.REST) {

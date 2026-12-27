@@ -58,7 +58,7 @@ data class SetupUi(
 
 class SetupViewModel(private val repo: WorkoutRepository) : ViewModel() {
     val state: StateFlow<SetupUi> = combine(repo.days, repo.exercises, repo.stages) { d, e, s ->
-        SetupUi(d, e, s)
+        SetupUi(d, e.filterNot { it.mode.paused }, s)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SetupUi())
 
 

@@ -57,7 +57,14 @@ object ProgramOrder {
 enum class DeloadOverride { AUTO, FORCE_ON, FORCE_OFF }
 
 /** Статус упражнения: обычная прогрессия или подбор стартовых параметров на 1 круг. */
-enum class ExerciseMode { ACTIVE, CALIBRATION }
+enum class ExerciseMode {
+    ACTIVE, CALIBRATION, PAUSED, PAUSED_CALIBRATION,
+    // Шаг уже снят после перерыва. До первого выполнения повторное включение не снимает ещё один.
+    RETURNED, PAUSED_RETURNED;
+
+    val paused: Boolean get() = this == PAUSED || this == PAUSED_CALIBRATION || this == PAUSED_RETURNED
+    val working: Boolean get() = this == ACTIVE || this == RETURNED
+}
 
 /** Справочники стадий: у каждой группы упражнений свой упорядоченный список. */
 object StageGroups {

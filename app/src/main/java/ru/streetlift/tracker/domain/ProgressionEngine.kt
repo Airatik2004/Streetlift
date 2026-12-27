@@ -260,7 +260,7 @@ object ProgressionEngine {
         }
         // Снижение между подходами действует до конца тренировки. При недоборе
         // продолжаем считать динамику результата на рабочем весе, не обнуляя серию спадов.
-        val protectLoad = reserveRule == ReserveRule.SET_LOAD && state.mode == ExerciseMode.ACTIVE
+        val protectLoad = reserveRule == ReserveRule.SET_LOAD && state.mode.working
         val missed = protectLoad && !wasDeload && sets.any { it.reps < config.minReps }
         if (reserveRule.liveWeights && !wasDeload && !missed) {
             val goal = sessionPlan(config, state, false).targetReps

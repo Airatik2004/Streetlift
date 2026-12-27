@@ -497,7 +497,7 @@ private fun WorkPanel(
         Spacer(Modifier.height(8.dp))
     } else {
         ui.currentStage?.let {
-            Text("Стадия: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            Text("Стадия: ${Fmt.stageText(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(6.dp))
         }
     }

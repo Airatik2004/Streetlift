@@ -1,5 +1,6 @@
 package ru.streetlift.tracker.ui.common
 
+import ru.streetlift.tracker.domain.Fmt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -225,7 +226,7 @@ fun rememberRepeatClick(enabled: Boolean = true, onStep: () -> Unit): RepeatClic
 }
 
 fun planSummary(value: String, history: Boolean = false) = androidx.compose.ui.text.buildAnnotatedString {
-    val content = if (history) value.replace(Regex(""", шаг [0-9]+ из [0-9]+"""), "") else value
+    val content = Fmt.stageText(if (history) value.replace(Regex(""", шаг [0-9]+ из [0-9]+"""), "") else value)
     append(content)
     Regex("""(?m)^• .+?: (.+?) — """).findAll(content).forEach { match ->
         val range = match.groups[1]!!.range

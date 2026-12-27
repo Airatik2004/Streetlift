@@ -50,7 +50,7 @@ internal data class HistoryFilter(
 
 private val HistoryRow.dayTitle get() = item?.session?.dayName ?: skip?.dayName.orEmpty()
 private val dateFormat = DateTimeFormatter.ofPattern("dd.MM.yyyy")
-private fun stageLabel(s: String) = s.ifBlank { "Без рычага" }
+private fun stageLabel(s: String) = Fmt.stageText(s).ifBlank { "Без рычага" }
 private fun weightLabel(w: Float) = if (w == 0f) "Свой вес" else Fmt.weight(w)
 
 @Composable

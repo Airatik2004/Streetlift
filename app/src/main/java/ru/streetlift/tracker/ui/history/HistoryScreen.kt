@@ -88,7 +88,7 @@ class HistoryViewModel(private val repo: WorkoutRepository) : ViewModel() {
             HistoryItem(
                 s,
                 logs.groupBy { log ->
-                    log.exerciseName + (log.leverageStage?.let { " · $it" } ?: "") + if (log.isCalibration) " (калибровка)" else ""
+                    log.exerciseName + (log.leverageStage?.let { " · ${Fmt.stageText(it)}" } ?: "") + if (log.isCalibration) " (калибровка)" else ""
                 }.toList(),
             )
         }
@@ -229,7 +229,7 @@ fun HistoryScreen(repo: WorkoutRepository, focusSessionId: Long? = null, onFocus
                             Text("Архив стадий рычага", style = MaterialTheme.typography.titleMedium)
                             archive.forEach { a ->
                                 Text(
-                                    "${a.exerciseName}: ${a.stage} → ${a.newStage ?: "без стадии"}",
+                                    Fmt.stageText("${a.exerciseName}: ${a.stage} → ${a.newStage ?: "без стадии"}"),
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 Text(

@@ -6,6 +6,11 @@ import kotlin.math.roundToInt
 
 /** Форматирование чисел для интерфейса. */
 object Fmt {
+    // Названия в базе служат ключами истории, поэтому меняем только отображение.
+    fun stageText(text: String): String = text
+        .replace("Ноги врозь (широкие,", "Ноги врозь (широко,")
+        .replace("Ноги врозь (узкие,", "Ноги врозь (узко,")
+
     /** «+24 кг», «0 кг», «−50 кг · Чёрная + Красная», «+12.5 кг». */
     fun weight(w: Float): String {
         val base = "${weightValue(w)} кг"

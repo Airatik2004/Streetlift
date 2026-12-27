@@ -179,7 +179,7 @@ fun StatsScreen(repo: WorkoutRepository) {
 @Composable
 private fun ChipRow(items: List<String>, selected: String?, onSelect: (String) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.forEach { t -> FilterChip(selected = t == selected, onClick = { onSelect(t) }, label = { Text(t) }) }
+        items.forEach { t -> FilterChip(selected = t == selected, onClick = { onSelect(t) }, label = { Text(Fmt.stageText(t)) }) }
     }
 }
 

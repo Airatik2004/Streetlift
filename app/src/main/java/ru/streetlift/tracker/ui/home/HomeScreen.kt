@@ -564,7 +564,7 @@ private fun PreviewRow(p: ExercisePreview, globalDeload: Boolean, deloadEvery: I
             }
         }
         e.leverageStage?.let {
-            Text("Стадия: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Стадия: ${Fmt.stageText(it)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         }
         if (e.stageCeiling) {
             Tag("Потолок стадии достигнут — можно переходить на следующую стадию в редакторе цикла", WarnOrange)

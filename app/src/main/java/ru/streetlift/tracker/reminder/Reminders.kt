@@ -21,7 +21,7 @@ import ru.streetlift.tracker.R
 import ru.streetlift.tracker.StreetLiftApp
 import ru.streetlift.tracker.data.db.SettingsEntity
 import java.time.LocalDate
-import java.time.LocalDateTime
+import java.time.Instant
 import java.time.ZoneId
 
 /**
@@ -66,14 +66,15 @@ object Reminders {
      *  • накануне — только если по плану тренировка действительно завтра;
      *  • днём и вечером — в день тренировки; если время уже прошло, а тренировка не сделана — завтра.
      */
+    @Synchronized
     fun reschedule(context: Context, s: SettingsEntity) {
         val am = context.getSystemService(AlarmManager::class.java)
-        val today = LocalDate.now().toEpochDay()
-        val planned = maxOf(today, s.nextWorkoutEpochDay ?: today)
         val zone = ZoneId.systemDefault()
-        fun at(epochDay: Long, minutes: Int): Long =
-            LocalDate.ofEpochDay(epochDay).atStartOfDay(zone).plusMinutes(minutes.toLong()).toInstant().toEpochMilli()
         val nowMs = System.currentTimeMillis()
+        val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().toEpochDay()
+        val planned = maxOf(today, s.nextWorkoutEpochDay ?: today)
+        fun at(epochDay: Long, minutes: Int): Long =
+            LocalDate.ofEpochDay(epochDay).atStartOfDay().plusMinutes(minutes.toLong()).atZone(zone).toInstant().toEpochMilli()
         // День напоминания в день тренировки: сегодня/план, а если время прошло — завтра (тренировка всё ещё ждёт)
         fun sameDay(minutes: Int): Long = if (at(planned, minutes) > nowMs) planned else planned + 1
 
@@ -207,7 +208,7 @@ class ReminderReceiver : BroadcastReceiver() {
     }
 }
 
-/** После перезагрузки и смены разрешения на точное время — переставить напоминания. */
+/** После смены пояса, часов, обновления, перезагрузки или выдачи разрешения — переставить напоминания. */
 class ReminderBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pr = goAsync()

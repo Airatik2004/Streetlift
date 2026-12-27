@@ -1,5 +1,6 @@
 package ru.streetlift.tracker.ui.common
 
+import ru.streetlift.tracker.domain.Fmt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,7 +41,7 @@ fun StagePicker(
         OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(selected ?: "без стадии", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Fmt.stageText(selected ?: "без стадии"), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
         }
@@ -56,7 +57,7 @@ fun StagePicker(
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text("${i + 1}. ${st.name}")
+                            Text("${i + 1}. ${Fmt.stageText(st.name)}")
                             if (st.description.isNotBlank()) {
                                 Text(
                                     st.description,

@@ -494,7 +494,7 @@ private fun CalibrationDialog(
                                 // Уже на калибровке — она просто пройдёт на новой стадии
                                 exercise.mode == ExerciseMode.CALIBRATION || calibrate -> "Калибровка пройдёт на новой стадии."
                                 !hasStageHistory -> "Упражнение на 1 цикл перейдёт в калибровку."
-                                else -> "История «${exercise.leverageStage}» уйдёт в архив, упражнение на 1 цикл перейдёт в калибровку."
+                                else -> "История «${Fmt.stageText(exercise.leverageStage.orEmpty())}» уйдёт в архив, упражнение на 1 цикл перейдёт в калибровку."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
@@ -742,7 +742,7 @@ private fun PastExerciseRow(e: ExerciseEntity, en: PastEntry) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        e.leverageStage?.let { Text("Стадия: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        e.leverageStage?.let { Text("Стадия: ${Fmt.stageText(it)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (e.mode != ExerciseMode.CALIBRATION) {
             Text(
                 if (e.isJump) "План: ${e.jumpState?.let { "${it.heightCm} см · ${Fmt.weight(it.weightKg)} × ${it.reps}" } ?: "высота не задана"}"
@@ -785,7 +785,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
             "Отдых · " + pauses.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
         )
-        e.leverageStage?.let { Text("Стадия: $it", style = MaterialTheme.typography.bodySmall) }
+        e.leverageStage?.let { Text("Стадия: ${Fmt.stageText(it)}", style = MaterialTheme.typography.bodySmall) }
         if (e.stageCeiling) {
             Tag("Потолок стадии достигнут — можно переходить на следующую стадию", ru.streetlift.tracker.ui.theme.WarnOrange)
         }

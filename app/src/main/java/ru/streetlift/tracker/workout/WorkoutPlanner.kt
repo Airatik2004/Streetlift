@@ -4,12 +4,15 @@ import ru.streetlift.tracker.data.db.ExerciseEntity
 import ru.streetlift.tracker.data.db.SessionEntity
 import ru.streetlift.tracker.data.db.SetLogEntity
 import ru.streetlift.tracker.domain.rirForSet
+import ru.streetlift.tracker.domain.Fmt
 import ru.streetlift.tracker.domain.Jumps
 import ru.streetlift.tracker.domain.Power
 import ru.streetlift.tracker.domain.afterSet
 import ru.streetlift.tracker.domain.RestRecommender
 import ru.streetlift.tracker.domain.SessionPlan
 import kotlin.math.max
+
+data class SetChange(val text: String, val increased: Boolean)
 
 data class ExerciseBlock(
     val exercise: ExerciseEntity,
@@ -22,6 +25,7 @@ data class ExerciseBlock(
     val maxCount: Int,
     /** Одностороннее: с какой стороны начинать подходы этой тренировки («L»/«R»). */
     val firstSide: String? = null,
+    val change: SetChange? = null,
 ) {
     val unilateral: Boolean get() = firstSide != null
 
@@ -118,6 +122,34 @@ object WorkoutPlanner {
         return base.copy(weightKg = if (lift == null) suggested else suggested.coerceAtLeast(lift.bar))
     }
 
+    // Сравниваем с фактическим подходом этого упражнения, в том числе при чередовании.
+    private fun setChange(session: SessionEntity, ex: ExerciseEntity, base: SessionPlan,
+                          logs: List<SetLogEntity>, unilateral: Boolean, plan: SessionPlan): SetChange? {
+        val last = logs.lastOrNull() ?: return null
+        if (unilateral && logs.size % 2 != 0) return null
+        val weight = if (unilateral) minOf(last.weightKg, logs[logs.lastIndex - 1].weightKg) else last.weightKg
+        val parts = mutableListOf<String>()
+        var increased = plan.weightKg > weight
+        val oldHeight = last.heightCm
+        val height = plan.heightCm
+        if (ex.isJump && oldHeight != null && oldHeight > 0 && height != null && height != oldHeight) {
+            parts += "Высота $oldHeight → $height см"
+            increased = height > oldHeight
+        }
+        if (weight != plan.weightKg) {
+            fun kg(value: Float) = if (Power.Lift.byId(ex.id) == null) Fmt.weightValue(value) else Fmt.step(value)
+            parts += "Вес ${kg(weight)} → ${kg(plan.weightKg)} кг"
+        }
+        if (ex.isJump) {
+            val previous = nextPlan(session, ex, base, logs.dropLast(1), false)
+            val before = Fmt.range(previous.repsMin, previous.repsMax)
+            val after = Fmt.range(plan.repsMin, plan.repsMax)
+            if (before != after) parts += "Коридор $before → $after"
+            if (previous.targetReps != plan.targetReps) parts += "Цель ${previous.targetReps}+ → ${plan.targetReps}+"
+        }
+        return if (parts.isEmpty()) null else SetChange(parts.joinToString(" · "), increased)
+    }
+
     fun compute(
         session: SessionEntity,
         exercises: List<ExerciseEntity>,
@@ -130,7 +162,8 @@ object WorkoutPlanner {
     ): PlanResult {
         val blocks = exercises.map { ex ->
             val exLogs = logs.filter { it.exerciseId == ex.id }.sortedBy { it.loggedAt }
-            val plan = nextPlan(session, ex, plans.getValue(ex.id), exLogs, firstSides[ex.id] != null)
+            val base = plans.getValue(ex.id)
+            val plan = nextPlan(session, ex, base, exLogs, firstSides[ex.id] != null)
             val floor = if (plan.isDeload || plan.isCalibration || plan.peakPhase != ru.streetlift.tracker.domain.PeakPhase.NONE) 1 else max(1, ex.minSets - 1)
             val first = firstSides[ex.id]
             val started = if (first != null) (exLogs.size + 1) / 2 else exLogs.size
@@ -144,6 +177,8 @@ object WorkoutPlanner {
                 minCount = minCount,
                 maxCount = maxCount,
                 firstSide = first,
+                change = if ("${ex.id}_${exLogs.size}" in prefill) null
+                    else setChange(session, ex, base, exLogs, first != null, plan),
             )
         }
         // Подводка: упражнения пика — первыми, все их подходы подряд (вне суперсета)

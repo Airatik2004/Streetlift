@@ -200,7 +200,7 @@ class TimerService : Service() {
         // Время в заголовке — обновляем раз в секунду
         val r = ActiveWorkout.result.value
         val key = "${st.running}|${st.finished}|${st.idle}|${st.label}|${st.info}|${st.totalMs}|${st.remainingSeconds}|" +
-            "${r?.stepKey}|${r?.current?.plan?.weightKg}|${r?.current?.plan?.heightCm}|${r?.current?.plan?.repsMin}|${r?.resting}|${r?.doneSets}|${r?.plannedSets}|${r?.canUndo}|" +
+            "${r?.stepKey}|${r?.current?.change}|${r?.current?.plan?.weightKg}|${r?.current?.plan?.heightCm}|${r?.current?.plan?.repsMin}|${r?.resting}|${r?.doneSets}|${r?.plannedSets}|${r?.canUndo}|" +
             Stopwatch.state.value.let { "${it.active}|${it.running}|${it.countdown}|${it.seconds}" } + "|" +
             IntervalTimer.state.value.let { "${it.phase}|${it.round}|${it.running}|${it.remainingSeconds}" }
         // Во время отсчёта уведомление само тикает (chronometer), обновляем только при изменениях
@@ -272,6 +272,11 @@ class TimerService : Service() {
             .setContentIntent(if (r != null) openWorkoutIntent(r.session.id) else openTimerIntent())
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (r != null) {
+            r.current?.change?.let { change ->
+                val details = if (workStep) text else "$text\n${planLine(r)}"
+                b.setContentText("${change.text} · $text")
+                    .setStyle(NotificationCompat.BigTextStyle().bigText("${change.text}\n$details"))
+            }
             // Тренировка: ⏮ Предыдущий · ⏯ Пауза · ⏭ Следующий — как на экране
             b.addAction(0, "Предыдущий", actionIntent(ACTION_PREV, 4))
             b.addAction(0, if (workStep || st.running) "Пауза" else "Продолжить", actionIntent(ACTION_TOGGLE, 1))

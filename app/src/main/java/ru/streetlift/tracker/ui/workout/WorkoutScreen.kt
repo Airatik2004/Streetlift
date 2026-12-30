@@ -194,6 +194,16 @@ fun WorkoutScreen(repo: WorkoutRepository, sessionId: Long, onExit: () -> Unit) 
         val cur = ui.current
         Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                cur?.change?.let { change ->
+                    Text(
+                        change.text,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (change.increased) DeloadGreen else WarnOrange,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 when {
                     cur == null -> {
                         Text("Все подходы сделаны", style = MaterialTheme.typography.titleLarge)

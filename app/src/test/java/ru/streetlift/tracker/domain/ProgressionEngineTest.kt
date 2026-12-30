@@ -226,15 +226,15 @@ class ProgressionEngineTest {
     }
 
     @Test
-    fun fewerSetsByChoice_holdsVolumeAndCountsAsDecline() {
+    fun fewerSetsByChoice_holdsVolumeWithoutDecline() {
         var state = PlanState(weightKg = 0f, plannedSets = 4, targetReps = 6, roundsAtWeight = 2)
         var r = ProgressionEngine.computeNext(heavy, state, sets(0f, 7 to 2, 7 to 2, 7 to 2), false)
         assertEquals(3, r.state.plannedSets)
-        assertEquals(1, r.state.declineStreak)
+        assertEquals(0, r.state.declineStreak)
         assertFalse(r.emergencyDeloadScheduled)
         state = r.state.copy(plannedSets = 4)
         r = ProgressionEngine.computeNext(heavy, state, sets(0f, 7 to 2, 7 to 2), false)
-        assertTrue(r.emergencyDeloadScheduled) // 2 круга подряд — внеплановая разгрузка
+        assertFalse(r.emergencyDeloadScheduled)
     }
 
     // ---------------- Калибровка и стадии рычага ----------------

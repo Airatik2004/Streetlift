@@ -613,17 +613,19 @@ class WorkoutRepository(private val db: AppDatabase) {
             }
             val originalLogs = if (session.id == edited.id) before.linkedTo(session.dayId) else logs
             val messages = mutableListOf<String>()
-            val original = progress(session, snap.settings, listOf(old), originalLogs, mutableListOf()).singleOrNull()
+            val original = progress(session, snap.settings, listOf(old.restoreBest(session.finishedAt!!)), originalLogs, mutableListOf()).singleOrNull()
             legacy = listOf(ReserveRule.UNIFORM, ReserveRule.BY_SET, ReserveRule.FINAL_FAILURE, ReserveRule.LINEAR, ReserveRule.ADAPTIVE, ReserveRule.SET_LOAD_127).map { rule ->
-                progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule).singleOrNull() ?: old
+                progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(), rule, legacyDecline = true).singleOrNull() ?: old
             }
+            legacy = legacy + (progress(session, snap.settings, listOf(old), originalLogs,
+                mutableListOf(), legacyDecline = true).singleOrNull() ?: old)
             if (old.isJump) {
                 legacy = legacy + listOf(Jumps.Rule.WEIGHTS_123, Jumps.Rule.HEIGHT_124).map { jumpRule ->
                     progress(session, snap.settings, listOf(old), originalLogs, mutableListOf(),
                         jumpRule = jumpRule).singleOrNull() ?: old
                 }
             }
-            val output = progress(session, snap.settings, listOf(input), logs, messages).singleOrNull()
+            val output = progress(session, snap.settings, listOf(input.restoreBest(session.finishedAt!!)), logs, messages).singleOrNull()
             val summary = session.summary.lines().filterNot { it.startsWith("Рекорд:") }.map {
                 if (it.startsWith("• ${old.name}: ")) messages.firstOrNull() ?: it else it
             }.toMutableList()
@@ -715,9 +717,41 @@ class WorkoutRepository(private val db: AppDatabase) {
     private fun recordLine(r: ru.streetlift.tracker.domain.Records.Entry) =
         "Рекорд: ${r.name}${r.stage?.let { " ($it)" } ?: ""} — ${if (r.isHeight) "${r.value} см · ${Fmt.weight(r.weight)}" else "${Fmt.weight(r.weight)} × ${r.value}${if (r.isSeconds) " с" else ""}"}"
 
+    private fun ExerciseEntity.results(logs: List<SetLogEntity>, liveWeights: Boolean): List<SetResult> {
+        if (!unilateral) return logs.map { SetResult(it.weightKg, it.reps, it.rir) }
+        // Односторонние упражнения оцениваем по слабой стороне.
+        return logs.groupBy { it.setIndex }.toSortedMap().values.mapNotNull { pair ->
+            if (liveWeights && (!pair.any { it.side == "L" } || !pair.any { it.side == "R" })) null
+            else SetResult(if (liveWeights) pair.minOf { it.weightKg } else pair.first().weightKg,
+                pair.minOf { it.reps }, pair.minOf { it.rir })
+        }
+    }
+
+    // Старые планы хранили только среднее. Восстанавливаем максимум при первом сравнении,
+    // а прежний одиночный спад оставляем только если оба показателя действительно снизились.
+    private suspend fun ExerciseEntity.restoreBest(before: Long): ExerciseEntity {
+        val average = lastScore ?: return this
+        val kg = lastScoreWeight ?: return this
+        if (lastBestScore != null) return this
+        val history = sessionDao.previousPerformances(name, before).groupBy { it.sessionId }.values.map { logs ->
+            results(logs.filter {
+                (it.exerciseId == id || shareKey != null) && !it.isCalibration && !it.isDeload &&
+                    it.leverageStage == leverageStage && (!isJump || it.heightCm == heightCm)
+            }, true).filter { it.weightKg == kg }
+        }
+        val last = history.firstOrNull().orEmpty()
+        if (last.isEmpty() || ProgressionEngine.score(last) != average) return this
+        val best = last.maxOf { it.reps + it.rir }
+        val prev = history.getOrNull(1).orEmpty()
+        val confirmed = declineStreak == 1 && prev.isNotEmpty() &&
+            average < ProgressionEngine.score(prev) && best < prev.maxOf { it.reps + it.rir }
+        return copy(lastBestScore = best, declineStreak = if (confirmed) 1 else 0)
+    }
+
     private fun progress(
         session: SessionEntity, s: SettingsEntity, exercises: List<ExerciseEntity>,
         logs: List<SetLogEntity>, lines: MutableList<String>, reserveRule: ReserveRule = ReserveRule.SET_LOAD,
+        legacyDecline: Boolean = false,
         jumpRule: Jumps.Rule = if (reserveRule == ReserveRule.SET_LOAD_127) Jumps.Rule.HEIGHT_127 else Jumps.Rule.CURRENT,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
@@ -764,9 +798,10 @@ class WorkoutRepository(private val db: AppDatabase) {
                     val score = if (atWork.isEmpty()) null else ProgressionEngine.score(
                         atWork.map { SetResult(it.weightKg, it.reps, it.rir) }
                     )
+                    val best = if (legacyDecline) null else atWork.maxOfOrNull { it.reps + it.rir }
                     val streak = if (samePlan) ProgressionEngine.declineCount(ex.toState(), updated.weightKg,
-                        score, jl.size < Jumps.SETS) else 0
-                    updated = updated.copy(lastScore = score, lastScoreWeight = score?.let { updated.weightKg },
+                        score, best, (jl.size < Jumps.SETS).takeIf { legacyDecline }) else 0
+                    updated = updated.copy(lastScore = score, lastBestScore = best, lastScoreWeight = score?.let { updated.weightKg },
                         declineStreak = if (streak >= 2) 0 else streak, emergencyDeloadNext = streak >= 2)
                 }
                 val action = when {
@@ -800,19 +835,13 @@ class WorkoutRepository(private val db: AppDatabase) {
             val result = ProgressionEngine.computeNext(
                 ex.toConfig(),
                 engineState,
-                // Односторонние: подход засчитывается по слабой стороне (меньше повторов, тяжелее RIR)
-                if (ex.unilateral) {
-                    exLogs.groupBy { it.setIndex }.toSortedMap().values.mapNotNull { pair ->
-                        if (liveWeights && (!pair.any { it.side == "L" } || !pair.any { it.side == "R" })) null
-                        else SetResult(if (liveWeights) pair.minOf { it.weightKg } else pair.first().weightKg,
-                            pair.minOf { it.reps }, pair.minOf { it.rir })
-                    }
-                } else exLogs.map { SetResult(it.weightKg, it.reps, it.rir) },
+                ex.results(exLogs, liveWeights),
                 wasDeload,
                 stageCeilingEligible = if (accelerate && ex.mode == ExerciseMode.CALIBRATION && exLogs.isNotEmpty())
                     ex.copy(weightKg = exLogs.last().weightKg, leverageStage = exLogs.last().leverageStage ?: ex.leverageStage).stageCeilingEligible
                 else ex.stageCeilingEligible,
                 reserveRule = reserveRule,
+                legacyDecline = legacyDecline,
                 allowAcceleration = accelerate,
             )
             lines += "• ${ex.name}: ${result.actionLabel()} — ${result.message}"
@@ -863,7 +892,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             READINESS_MID -> lines += "Самочувствие среднее — объём был меньше, это не считается спадом."
             READINESS_BAD -> lines += "Самочувствие плохое — тренировка прошла как разгрузка, веса не меняются."
         }
-        val updated = progress(session, s, exercises, logs, lines)
+        val updated = progress(session, s, exercises.map { it.restoreBest(Long.MAX_VALUE) }, logs, lines)
         if (updated.isNotEmpty()) {
             programDao.updateExercises(updated)
             syncShared(updated)
@@ -1061,7 +1090,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             days == null || days <= normalGap -> active
             else -> {
                 val kg = if (e.isJump) Jumps.lighter(e.weightKg) else e.loadScale.down(e.weightKg)
-                active.copy(mode = ExerciseMode.RETURNED, weightKg = kg, declineStreak = 0, lastScore = null, lastScoreWeight = null,
+                active.copy(mode = ExerciseMode.RETURNED, weightKg = kg, declineStreak = 0, lastScore = null, lastBestScore = null, lastScoreWeight = null,
                     bestTotal = null, stallRounds = 0, roundsAtWeight = 0, ceilingStreak = 0, stageCeiling = false)
             }
         }
@@ -1100,10 +1129,10 @@ class WorkoutRepository(private val db: AppDatabase) {
         val old = programDao.getExercise(e.id)
         // Вес изменён вручную — сравнение показателей начинаем заново
         var final = if (old != null && old.weightKg != fixed.weightKg) {
-            fixed.copy(roundsAtWeight = 0, declineStreak = 0, lastScore = null, lastScoreWeight = null)
+            fixed.copy(roundsAtWeight = 0, declineStreak = 0, lastScore = null, lastBestScore = null, lastScoreWeight = null)
         } else fixed
         if (old != null && fixed.isJump && old.heightCm != fixed.heightCm) {
-            final = final.copy(declineStreak = 0, lastScore = null, lastScoreWeight = null)
+            final = final.copy(declineStreak = 0, lastScore = null, lastBestScore = null, lastScoreWeight = null)
         }
         if (old != null && old.leverageStage != fixed.leverageStage) {
             final = changeStage(old, final, fixed.leverageStage)
@@ -1151,7 +1180,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 roundsAtWeight = 0,
                 declineStreak = 0,
                 emergencyDeloadNext = false,
-                lastScore = null,
+                lastScore = null, lastBestScore = null,
                 lastScoreWeight = null,
                 // Вес задан вручную — счёт плато с нуля
                 bestTotal = null, stallRounds = 0, resetWeight = null, resetCount = 0, repShift = 0,

@@ -56,6 +56,8 @@ data class PlanState(
     val resetCount: Int = 0,
     /** Коридор повторов сдвинут вниз (второе плато на одном весе): 6–10 → 5–8. */
     val repShift: Int = 0,
+    /** Максимум повторов + RIR за ту же тренировку, что и lastScore. */
+    val lastBestScore: Int? = null,
 )
 
 data class SetResult(val weightKg: Float, val reps: Int, val rir: Int)
@@ -234,10 +236,19 @@ object ProgressionEngine {
     /** Оценка производительности: среднее (повторы + RIR) на подход. */
     fun score(sets: List<SetResult>): Float = sets.map { (it.reps + it.rir).toFloat() }.average().toFloat()
 
-    internal fun declineCount(state: PlanState, weight: Float, score: Float?, reduced: Boolean): Int {
+    internal fun declineCount(
+        state: PlanState, weight: Float, score: Float?, best: Int?,
+        legacyReduced: Boolean? = null,
+    ): Int {
         val comparable = state.lastScoreWeight?.let { abs(it - weight) < 0.001f } == true
-        val declined = comparable && score != null && state.lastScore != null && score < state.lastScore - 0.01f
-        return if (declined || reduced) state.declineStreak + 1 else 0
+        // До №132 недовыполнение объёма само считалось спадом. Только для сверки старых снимков.
+        if (legacyReduced != null) {
+            val fell = comparable && score != null && state.lastScore != null && score < state.lastScore - 0.01f
+            return if (fell || legacyReduced) state.declineStreak + 1 else 0
+        }
+        val declined = comparable && score != null && state.lastScore != null && score < state.lastScore &&
+            best != null && state.lastBestScore != null && best < state.lastBestScore
+        return if (declined) state.declineStreak + 1 else 0
     }
 
     /**
@@ -254,6 +265,7 @@ object ProgressionEngine {
         // Для проверки состояния старого плана при правке истории.
         reserveRule: ReserveRule = ReserveRule.ADAPTIVE,
         allowAcceleration: Boolean = true,
+        legacyDecline: Boolean = false,
     ): ProgressionResult {
         if (sets.isEmpty()) {
             return ProgressionResult(state, Decision.NOT_PERFORMED, false, "не выполнялось — план без изменений")
@@ -276,7 +288,7 @@ object ProgressionEngine {
             if (kg != last.weightKg || adjusted || last.reps < range.first || exceedsPlan(last.reps, range.last)) {
                 val next = if (calibration) PlanState(kg, config.minSets, goal)
                 else state.copy(weightKg = kg, roundsAtWeight = 0, declineStreak = 0, emergencyDeloadNext = false,
-                    lastScore = null, lastScoreWeight = null, bestTotal = null, stallRounds = 0,
+                    lastScore = null, lastBestScore = null, lastScoreWeight = null, bestTotal = null, stallRounds = 0,
                     ceilingStreak = 0, stageCeiling = false)
                 val action = when {
                     calibration -> Decision.CALIBRATED
@@ -304,7 +316,7 @@ object ProgressionEngine {
                 weightKg = work,
                 emergencyDeloadNext = false,
                 declineStreak = 0,
-                lastScore = null,
+                lastScore = null, lastBestScore = null,
                 lastScoreWeight = null,
             )
             return ProgressionResult(
@@ -353,7 +365,8 @@ object ProgressionEngine {
         val atWork = if (protectLoad) sets.filter { abs(it.weightKg - work) < 0.001f } else sets
         val score = if (atWork.isEmpty()) null else score(atWork)
         val reduced = sets.size < planned
-        var streak = declineCount(state, work, score, reduced)
+        val bestScore = if (legacyDecline) null else atWork.maxOfOrNull { it.reps + it.rir }
+        var streak = declineCount(state, work, score, bestScore, reduced.takeIf { legacyDecline })
         var emergency = false
         if (streak >= 2) {
             emergency = true
@@ -380,7 +393,7 @@ object ProgressionEngine {
                 next = state.copy(
                     weightKg = work, plannedSets = config.maxSets, targetReps = config.maxReps,
                     roundsAtWeight = state.roundsAtWeight + 1, declineStreak = 0, emergencyDeloadNext = false,
-                    lastScore = score, lastScoreWeight = work, ceilingStreak = 0, stageCeiling = false,
+                    lastScore = score, lastBestScore = bestScore, lastScoreWeight = work, ceilingStreak = 0, stageCeiling = false,
                     bestTotal = newBest, stallRounds = 0,
                 )
                 decision = Decision.ADD_VOLUME
@@ -394,7 +407,7 @@ object ProgressionEngine {
                 next = state.copy(
                     weightKg = work, plannedSets = config.maxSets, targetReps = config.maxReps,
                     roundsAtWeight = state.roundsAtWeight + 1, declineStreak = 0, emergencyDeloadNext = false,
-                    lastScore = score, lastScoreWeight = work, ceilingStreak = streakNow, stageCeiling = ceiling,
+                    lastScore = score, lastBestScore = bestScore, lastScoreWeight = work, ceilingStreak = streakNow, stageCeiling = ceiling,
                     bestTotal = newBest, stallRounds = 0,
                 )
                 decision = if (ceiling) Decision.STAGE_CEILING else Decision.HOLD
@@ -436,7 +449,7 @@ object ProgressionEngine {
                     roundsAtWeight = state.roundsAtWeight + 1,
                     declineStreak = streak,
                     emergencyDeloadNext = emergency,
-                    lastScore = score,
+                    lastScore = score, lastBestScore = bestScore,
                     lastScoreWeight = work,
                     ceilingStreak = 0,
                     stageCeiling = false,
@@ -485,7 +498,7 @@ object ProgressionEngine {
                     roundsAtWeight = rounds,
                     declineStreak = streak,
                     emergencyDeloadNext = emergency,
-                    lastScore = score,
+                    lastScore = score, lastBestScore = bestScore,
                     lastScoreWeight = work,
                     ceilingStreak = 0,
                     stageCeiling = false,
@@ -510,7 +523,14 @@ object ProgressionEngine {
 
         val fullMsg = if (emergency) {
             val lighter = sessionPlan(config, next, false)
-            "Два спада подряд → разгрузка на ${Fmt.weight(lighter.weightKg)}, ${lighter.sets} подх. Затем вернём ${Fmt.weight(next.weightKg)}"
+            val volumeChanged = lighter.sets != next.plannedSets
+            val weightChanged = lighter.weightKg != next.weightKg
+            fun load(sets: Int, kg: Float) = buildList {
+                if (volumeChanged) add("$sets подх.")
+                if (weightChanged) add(Fmt.weight(kg))
+            }.joinToString(" · ")
+            if (!volumeChanged && !weightChanged) "Два спада подряд. Разгрузка без изменения веса и объёма"
+            else "Два спада подряд. На разгрузке ${load(lighter.sets, lighter.weightKg)}. Затем ${load(next.plannedSets, next.weightKg)}"
         } else msg
         return ProgressionResult(next, decision, emergency, fullMsg)
     }
@@ -560,7 +580,7 @@ object ProgressionEngine {
         roundsAtWeight = 0,
         declineStreak = 0,
         emergencyDeloadNext = false,
-        lastScore = null,
+        lastScore = null, lastBestScore = null,
         lastScoreWeight = null,
     )
 

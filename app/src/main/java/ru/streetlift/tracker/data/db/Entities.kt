@@ -246,6 +246,7 @@ data class ExerciseEntity(
     val resetWeight: Float? = null,
     val resetCount: Int = 0,
     val repShift: Int = 0,
+    val lastBestScore: Int? = null,
 ) {
     /** Прыжки на тумбу — прогрессия по высоте (Jumps). */
     val isJump: Boolean get() = name == JUMP_NAME
@@ -326,6 +327,7 @@ data class ExerciseEntity(
         declineStreak = declineStreak,
         emergencyDeloadNext = emergencyDeloadNext,
         lastScore = lastScore,
+        lastBestScore = lastBestScore,
         lastScoreWeight = lastScoreWeight,
         mode = mode,
         ceilingStreak = ceilingStreak,
@@ -350,6 +352,7 @@ data class ExerciseEntity(
         declineStreak = s.declineStreak,
         emergencyDeloadNext = s.emergencyDeloadNext,
         lastScore = s.lastScore,
+        lastBestScore = s.lastBestScore,
         lastScoreWeight = s.lastScoreWeight,
         mode = s.mode,
         ceilingStreak = s.ceilingStreak,

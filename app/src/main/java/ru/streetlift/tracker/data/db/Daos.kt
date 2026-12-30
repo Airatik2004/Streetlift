@@ -142,6 +142,12 @@ interface SessionDao {
         "WHERE l.exerciseName = :name AND l.reps > 0 AND s.finishedAt IS NOT NULL")
     suspend fun lastPerformance(name: String): Long?
 
+    @Query("SELECT * FROM set_logs WHERE exerciseName = :name AND sessionId IN (" +
+        "SELECT s.id FROM sessions s JOIN set_logs l ON l.sessionId = s.id " +
+        "WHERE l.exerciseName = :name AND s.finishedAt < :before AND s.peakPhase IS NULL " +
+        "GROUP BY s.id ORDER BY s.finishedAt DESC LIMIT 2) ORDER BY loggedAt DESC")
+    suspend fun previousPerformances(name: String, before: Long): List<SetLogEntity>
+
     @Query("SELECT COUNT(*) FROM set_logs WHERE exerciseName = :name AND leverageStage = :stage")
     suspend fun countSetsAtStage(name: String, stage: String): Int
 

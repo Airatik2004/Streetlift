@@ -87,7 +87,7 @@ data class EditorUi(
     /** Данные пришли из базы (до этого — пустое состояние по умолчанию). */
     val loaded: Boolean = false,
     val nextId: Long? = null,
-    val nextThird: String = DAY3_STRENGTH,
+    val nextThird: String = DAY3_REPS,
     val active: ru.streetlift.tracker.data.db.SessionEntity? = null,
 )
 
@@ -132,7 +132,7 @@ class EditorViewModel(private val repo: WorkoutRepository) : ViewModel() {
         val r = ru.streetlift.tracker.domain.PastCycle.rounds(ev, ui.settings.completedRounds + 1)
         val index = ru.streetlift.tracker.data.repo.plannedDayIndex(ui.settings, ui.days, ui.exercises.values.flatten(),
             sessions, java.time.LocalDate.now().toEpochDay())
-        ui.copy(nextThird = ui.days.firstOrNull { it.name == DAY3_REPS }?.upcoming(sessions)?.name ?: DAY3_STRENGTH, active = active, nextId = ui.days.getOrNull(index)?.id, past = if (r.previous.isEmpty()) null else pastBlock(ui, r), currentPast = currentPast(ui, r), loaded = true)
+        ui.copy(nextThird = ui.days.firstOrNull { it.name == DAY3_REPS }?.upcoming(sessions)?.name ?: DAY3_REPS, active = active, nextId = ui.days.getOrNull(index)?.id, past = if (r.previous.isEmpty()) null else pastBlock(ui, r), currentPast = currentPast(ui, r), loaded = true)
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EditorUi())
 

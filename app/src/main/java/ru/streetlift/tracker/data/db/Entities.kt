@@ -522,7 +522,7 @@ fun DayEntity.upcoming(history: List<SessionEntity>): DayEntity {
     if (name != DAY3_REPS) return this
     val last = history.filter { it.dayId == id && it.finishedAt != null && it.peakPhase == null }
         .maxByOrNull { it.finishedAt ?: 0L }
-    return if (last?.dayName == DAY3_STRENGTH) this else copy(name = DAY3_STRENGTH)
+    return if (last?.dayName == DAY3_REPS) copy(name = DAY3_STRENGTH) else this
 }
 
 val ExerciseEntity.day3Main: Boolean

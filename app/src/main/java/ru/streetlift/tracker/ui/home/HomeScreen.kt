@@ -1,5 +1,7 @@
 package ru.streetlift.tracker.ui.home
 
+import ru.streetlift.tracker.data.db.forDay
+import ru.streetlift.tracker.data.db.upcoming
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -134,9 +136,16 @@ class HomeViewModel(private val repo: WorkoutRepository) : ViewModel() {
         val today = LocalDate.now().toEpochDay()
         val baseIdx = if (days.isEmpty()) 0 else s.currentDayIndex.coerceIn(0, days.size - 1)
         val idx = ru.streetlift.tracker.data.repo.plannedDayIndex(s, days, exs, finished, today)
-        val day = days.getOrNull(idx)
         val workoutDay = maxOf(today, s.nextWorkoutEpochDay ?: today)
         val phase = Peaking.phaseOn(s.peakEpochDay, workoutDay, s.peakSpanDays)
+        val displayedDays = days.map { d ->
+            when {
+                active != null && active.dayId == d.id -> d.copy(name = active.dayName)
+                phase == PeakPhase.NONE -> d.upcoming(finished)
+                else -> d
+            }
+        }
+        val day = displayedDays.getOrNull(idx)
         val global = s.forcedDeload && phase == PeakPhase.NONE
         val missed = s.missedDays(today)
         val afterPause = phase == PeakPhase.PRE_PEAK && missed >= Peaking.PAUSE_DAYS
@@ -147,7 +156,7 @@ class HomeViewModel(private val repo: WorkoutRepository) : ViewModel() {
         }
         val slot = ru.streetlift.tracker.data.db.availableSlot(exs, ru.streetlift.tracker.data.db.nextAltSlot(lastAlt))
         val previews = powerPreviews + if (day == null) emptyList() else ru.streetlift.tracker.domain.ProgramOrder.order(
-            day.position, exs.filter { it.dayId == day.id && it.activeInSlot(slot) }.sortedBy { it.position }, s.priority,
+            day.position, exs.filter { it.dayId == day.id && it.activeInSlot(slot) }.map { it.forDay(day.name) }.sortedBy { it.position }, s.priority,
         ) { phase != PeakPhase.NONE && it.id in peakIds }
             .map { ExercisePreview(it, (if (power) {
                     // Пауэр: основная программа в поддержке, в снижении и тонусе — не делается
@@ -162,7 +171,7 @@ class HomeViewModel(private val repo: WorkoutRepository) : ViewModel() {
         HomeUiState(
             loading = false,
             settings = s,
-            days = days,
+            days = displayedDays,
             nextDay = day,
             nextDayIndex = idx,
             previews = previews,

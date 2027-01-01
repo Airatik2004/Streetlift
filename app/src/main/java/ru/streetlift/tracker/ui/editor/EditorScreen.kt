@@ -1,5 +1,9 @@
 package ru.streetlift.tracker.ui.editor
 
+import ru.streetlift.tracker.data.db.forDay
+import ru.streetlift.tracker.data.db.upcoming
+import ru.streetlift.tracker.data.db.DAY3_STRENGTH
+import ru.streetlift.tracker.data.db.DAY3_REPS
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -83,12 +87,14 @@ data class EditorUi(
     /** Данные пришли из базы (до этого — пустое состояние по умолчанию). */
     val loaded: Boolean = false,
     val nextId: Long? = null,
+    val nextThird: String = DAY3_STRENGTH,
     val active: ru.streetlift.tracker.data.db.SessionEntity? = null,
 )
 
 /** Один выход на день прошлого цикла: тренировка или пропуск, план из снимка. */
 data class PastEntry(
     /** Дата; null — записи нет, план восстановлен. */
+    val title: String? = null,
     val at: Long?,
     val skipped: Boolean,
     /** Записи нет: «по следующему выполнению» (true) или по действующему плану (false); null — запись есть. */
@@ -126,7 +132,7 @@ class EditorViewModel(private val repo: WorkoutRepository) : ViewModel() {
         val r = ru.streetlift.tracker.domain.PastCycle.rounds(ev, ui.settings.completedRounds + 1)
         val index = ru.streetlift.tracker.data.repo.plannedDayIndex(ui.settings, ui.days, ui.exercises.values.flatten(),
             sessions, java.time.LocalDate.now().toEpochDay())
-        ui.copy(active = active, nextId = ui.days.getOrNull(index)?.id, past = if (r.previous.isEmpty()) null else pastBlock(ui, r), currentPast = currentPast(ui, r), loaded = true)
+        ui.copy(nextThird = ui.days.firstOrNull { it.name == DAY3_REPS }?.upcoming(sessions)?.name ?: DAY3_STRENGTH, active = active, nextId = ui.days.getOrNull(index)?.id, past = if (r.previous.isEmpty()) null else pastBlock(ui, r), currentPast = currentPast(ui, r), loaded = true)
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EditorUi())
 
@@ -137,9 +143,10 @@ class EditorViewModel(private val repo: WorkoutRepository) : ViewModel() {
 
     private fun entry(ui: EditorUi, e: ru.streetlift.tracker.domain.PastCycle.Event): PastEntry {
         val snap = decode(e.plan)
+        val title = e.session?.dayName ?: e.skip?.dayName.orEmpty()
         return PastEntry(
-            at = e.at, skipped = e.skip != null, restoredFromNext = null,
-            exercises = snap?.exercises?.sortedBy { it.position },
+            title = title, at = e.at, skipped = e.skip != null, restoredFromNext = null,
+            exercises = snap?.exercises?.map { it.forDay(title) }?.sortedBy { it.position },
             deloadEvery = snap?.settings?.deloadEvery ?: ui.settings.deloadEvery,
             isDeload = e.isDeload, slot = e.altSlot, priority = prio(e.priority) ?: ui.settings.priority,
         )
@@ -280,7 +287,7 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("День ${day.position + 1} из 4", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        Text(day.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(entries.firstOrNull()?.title ?: day.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         entries.forEach { en -> PastEntryView(day, en) }
                     }
                 }
@@ -317,13 +324,22 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                 }
             }
             items(ui.days, key = { "d${block}_${it.id}" }) { day ->
-                val dayExercises = ui.exercises[day.id].orEmpty()
+                val passed = if (day.id != (ui.active?.dayId ?: ui.nextId)) ui.currentPast[day.id] else null
+                val running = ui.active?.takeIf { it.dayId == day.id }
+                val title = when {
+                    day.name != DAY3_REPS -> day.name
+                    block == 0 -> running?.dayName ?: passed?.lastOrNull()?.title ?: if (peakOn) DAY3_REPS else ui.nextThird
+                    passed != null || peakOn -> ui.nextThird
+                    (running?.dayName ?: ui.nextThird) == DAY3_STRENGTH -> DAY3_REPS
+                    else -> DAY3_STRENGTH
+                }
+                val dayExercises = ui.exercises[day.id].orEmpty().map { it.forDay(title) }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("День ${day.position + 1} из 4", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                Text(day.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             }
                             if (block == 0 && day.id == (ui.active?.dayId ?: ui.nextId)) {
                                 Tag(if (ui.active != null) "Текущая" else "Следующая", MaterialTheme.colorScheme.primary)
@@ -344,8 +360,7 @@ fun EditorScreen(repo: WorkoutRepository, away: Boolean = false) {
                             }
                         }
                         // Уже прошедший день этого цикла — как в предыдущем: дата и план, с каким выходил
-                        val passed = if (block == 0 && day.id != (ui.active?.dayId ?: ui.nextId)) ui.currentPast[day.id] else null
-                        if (passed != null) {
+                        if (block == 0 && passed != null) {
                             passed.forEach { en -> PastEntryView(day, en) }
                         } else {
                             HorizontalDivider()
@@ -846,7 +861,7 @@ private fun ExerciseRow(e: ExerciseEntity, s: SettingsEntity, ahead: Boolean, pr
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            if (preview?.plan?.isCalibration == true && !ahead) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
+            if (preview?.plan?.isCalibration == true) Tag("Калибровка", MaterialTheme.colorScheme.secondary)
         }
         if (preview == null) {
             Text("Пропуск на подводке", style = MaterialTheme.typography.bodySmall)

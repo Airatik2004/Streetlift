@@ -15,16 +15,14 @@ object RestRecommender {
 
     fun recommend(type: ExerciseType, alternating: Boolean, deload: Boolean): RestRecommendation {
         val (base, reason) = when (type) {
-            ExerciseType.HEAVY_LEVER, ExerciseType.EXPLOSIVE ->
+            ExerciseType.HEAVY_LEVER, ExerciseType.HYPERTROPHY_PUMP, ExerciseType.EXPLOSIVE ->
                 if (alternating) {
                     150 to "Чередование тяжёлых подходов: 2:30 + подход второго упражнения ≈ 5 мин отдыха для каждой группы мышц"
-                } else if (type == ExerciseType.HEAVY_LEVER) {
-                    240 to "Прямые подходы тяжёлой силы: 3:30–4:00 на восстановление"
+                } else if (type != ExerciseType.EXPLOSIVE) {
+                    240 to "Прямые подходы · 4:00 на восстановление"
                 } else {
                     210 to "Прямые взрывные подходы: 3:30–4:00, чтобы сохранить мощность"
                 }
-            ExerciseType.HYPERTROPHY_PUMP ->
-                120 to "Многоповторка: 2:00 — чтобы повторы не проседали ниже коридора к последним подходам"
             ExerciseType.ACCESSORY ->
                 150 to "Подсобка (ноги): 2:30 — крупные мышцы и суставы восстанавливаются дольше"
             ExerciseType.ISOLATION ->

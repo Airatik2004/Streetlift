@@ -26,6 +26,7 @@ data class ExerciseConfig(
 }
 
 /** Состояние плана, которое движок пересчитывает после каждой тренировки. */
+@kotlinx.serialization.Serializable
 data class PlanState(
     val weightKg: Float,
     val plannedSets: Int,

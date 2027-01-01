@@ -1,5 +1,11 @@
 package ru.streetlift.tracker.data.repo
 
+import ru.streetlift.tracker.data.db.forDay
+import ru.streetlift.tracker.data.db.upcoming
+import ru.streetlift.tracker.data.db.DAY3_STRENGTH
+import ru.streetlift.tracker.data.db.DAY3_REPS
+import ru.streetlift.tracker.data.db.storeVariant
+import ru.streetlift.tracker.data.db.day3Main
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -161,7 +167,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         sessionDao.insertSession(
             SessionEntity(
                 dayId = day.id,
-                dayName = day.name,
+                dayName = if (day.name == DAY3_REPS && phase == PeakPhase.NONE) day.upcoming(sessionDao.getAllSessions()).name else day.name,
                 startedAt = System.currentTimeMillis(),
                 roundNumber = s.completedRounds + 1,
                 // Общая принудительная разгрузка; плановая — у каждого упражнения своя. Подводка перекрывает
@@ -196,8 +202,12 @@ class WorkoutRepository(private val db: AppDatabase) {
     /** Запланированный день цикла (с учётом выхода на пик) — для напоминаний. */
     suspend fun plannedDay(): DayEntity? {
         val days = programDao.getDays()
-        val idx = plannedDayIndex(getSettings(), days, programDao.getAllExercises(), sessionDao.getAllSessions(), today())
-        return days.getOrNull(idx)
+        val settings = getSettings()
+        val history = sessionDao.getAllSessions()
+        val idx = plannedDayIndex(settings, days, programDao.getAllExercises(), history, today())
+        val day = days.getOrNull(idx) ?: return null
+        val phase = Peaking.phaseOn(settings.peakEpochDay, maxOf(today(), settings.nextWorkoutEpochDay ?: today()), settings.peakSpanDays)
+        return if (phase == PeakPhase.NONE) day.upcoming(history) else day
     }
 
     suspend fun hasActiveSession(): Boolean = sessionDao.getActive() != null
@@ -519,7 +529,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         val ids = s.peakIds
         // После старта — новый мезоцикл у всех, пиковые упражнения уходят на калибровку
         val recalibrate = programDao.getAllExercises().filterNot { it.mode.paused }.map {
-            if (it.id in ids) it.withState(ProgressionEngine.onStageChanged(it.toState())).copy(deloadSessions = 0, skipPlannedDeload = null)
+            if (it.id in ids) it.withState(ProgressionEngine.onStageChanged(it.toState())).copy(strengthPlan = null, deloadSessions = 0, skipPlannedDeload = null)
             else it.copy(deloadSessions = 0, skipPlannedDeload = null)
         }
         if (recalibrate.isNotEmpty()) {
@@ -652,17 +662,19 @@ class WorkoutRepository(private val db: AppDatabase) {
         pending.forEach { sessionDao.updateSession(it) }
         val prefix = if (unchanged) "План без изменений" else "План обновлён"
         return if (next.isJump) next.jumpState?.let { "$prefix · ${ru.streetlift.tracker.domain.Jumps.describe(it)}" } ?: prefix
-        else "$prefix · ${Fmt.weight(next.weightKg)} · ${next.plannedSets} × ${next.targetReps}${if (next.isSeconds) " с" else ""}"
+        else next.forDay(edited.dayName).let { plan ->
+            "$prefix · ${Fmt.weight(plan.weightKg)} · ${plan.plannedSets} × ${plan.targetReps}${if (plan.isSeconds) " с" else ""}"
+        }
     }
 
     private fun ExerciseEntity.sameProgress(other: ExerciseEntity): Boolean =
-        toState() == other.toState() && leverageStage == other.leverageStage &&
+        toState() == other.toState() && strengthPlan == other.strengthPlan && leverageStage == other.leverageStage &&
             jumpState == other.jumpState && deloadSessions == other.deloadSessions &&
             skipPlannedDeload == other.skipPlannedDeload
 
     private fun ExerciseEntity.takeProgress(other: ExerciseEntity): ExerciseEntity {
         val base = withState(other.toState()).copy(
-            leverageStage = other.leverageStage, deloadSessions = other.deloadSessions,
+            strengthPlan = other.strengthPlan, leverageStage = other.leverageStage, deloadSessions = other.deloadSessions,
             skipPlannedDeload = other.skipPlannedDeload,
         )
         return if (isJump && other.jumpState != null) base.withJump(other.jumpState!!).copy(mode = other.mode)
@@ -755,7 +767,8 @@ class WorkoutRepository(private val db: AppDatabase) {
         jumpRule: Jumps.Rule = if (reserveRule == ReserveRule.SET_LOAD_127) Jumps.Rule.HEIGHT_127 else Jumps.Rule.CURRENT,
     ): List<ExerciseEntity> {
         if (session.peakPhase != null || s.endurance) return emptyList()
-        return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { ex ->
+        return exercises.filter { it.activeInSlot(session.effectiveAltSlot) }.map { stored ->
+            val ex = stored.forDay(session.dayName)
             val exLogs = logs.filter { it.exerciseId == ex.id }.filter {
                 ex.mode == ExerciseMode.CALIBRATION || ex.stageGroup == null || it.leverageStage == null ||
                     it.leverageStage == ex.leverageStage
@@ -864,10 +877,11 @@ class WorkoutRepository(private val db: AppDatabase) {
             val next = ex.withState(resultState).copy(deloadSessions = sessions, skipPlannedDeload = skip,
                 mode = if (worked && ex.mode == ExerciseMode.RETURNED) ExerciseMode.ACTIVE else resultState.mode)
             // Калибровка фиксирует и стадию последнего рабочего подхода
-            if (ex.mode == ExerciseMode.CALIBRATION && exLogs.isNotEmpty()) {
+            val calibrated = if (ex.mode == ExerciseMode.CALIBRATION && exLogs.isNotEmpty()) {
                 val st = exLogs.last().leverageStage ?: ex.leverageStage
                 next.copy(leverageStage = st, deloadSessions = if (st != ex.leverageStage) 0 else next.deloadSessions)
             } else next
+            stored.storeVariant(calibrated)
         }
     }
 
@@ -956,7 +970,7 @@ class WorkoutRepository(private val db: AppDatabase) {
             sessionDao.insertSkip(
                 ru.streetlift.tracker.data.db.SkipEntity(
                     dayId = day.id,
-                    dayName = day.name,
+                    dayName = if (Peaking.phaseOn(s0.peakEpochDay, today(), s0.peakSpanDays) == PeakPhase.NONE) day.upcoming(sessionDao.getAllSessions()).name else day.name,
                     skippedAt = System.currentTimeMillis(),
                     roundNumber = round,
                     cycleInMeso = s0.cycleInMeso,
@@ -1094,7 +1108,20 @@ class WorkoutRepository(private val db: AppDatabase) {
                     bestTotal = null, stallRounds = 0, roundsAtWeight = 0, ceilingStreak = 0, stageCeiling = false)
             }
         }
-        return ReturnPlan(days, next)
+        val restored = when {
+            !e.day3Main || e.strengthPlan == null || days == null || days <= normalGap -> next
+            days > 28 -> next.copy(strengthPlan = null)
+            else -> {
+                val strength = active.forDay(DAY3_STRENGTH)
+                if (strength.mode != ExerciseMode.ACTIVE) next
+                else next.storeVariant(strength.copy(
+                    mode = ExerciseMode.RETURNED, weightKg = strength.loadScale.down(strength.weightKg),
+                    declineStreak = 0, lastScore = null, lastBestScore = null, lastScoreWeight = null,
+                    bestTotal = null, stallRounds = 0, roundsAtWeight = 0, ceilingStreak = 0, stageCeiling = false,
+                ))
+            }
+        }
+        return ReturnPlan(days, restored)
     }
 
     suspend fun setPaused(id: Long, pause: Boolean) = db.withTransaction {
@@ -1126,7 +1153,8 @@ class WorkoutRepository(private val db: AppDatabase) {
             targetReps = if (e.isJump) e.jumpState?.forPlan()?.reps ?: e.targetReps
                 else e.targetReps.coerceIn(minReps, maxReps),
         )
-        val old = programDao.getExercise(e.id)
+        val stored = programDao.getExercise(e.id)
+        val old = if (e.day3Main && e.type == ExerciseType.HEAVY_LEVER) stored?.forDay(DAY3_STRENGTH) else stored
         // Вес изменён вручную — сравнение показателей начинаем заново
         var final = if (old != null && old.weightKg != fixed.weightKg) {
             fixed.copy(roundsAtWeight = 0, declineStreak = 0, lastScore = null, lastBestScore = null, lastScoreWeight = null)
@@ -1137,7 +1165,7 @@ class WorkoutRepository(private val db: AppDatabase) {
         if (old != null && old.leverageStage != fixed.leverageStage) {
             final = changeStage(old, final, fixed.leverageStage)
         }
-        programDao.updateExercise(final)
+        programDao.updateExercise(stored?.storeVariant(final) ?: final)
         syncShared(listOf(final))
     }
 
@@ -1180,7 +1208,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 roundsAtWeight = 0,
                 declineStreak = 0,
                 emergencyDeloadNext = false,
-                lastScore = null, lastBestScore = null,
+                lastScore = null, lastBestScore = null, strengthPlan = null,
                 lastScoreWeight = null,
                 // Вес задан вручную — счёт плато с нуля
                 bestTotal = null, stallRounds = 0, resetWeight = null, resetCount = 0, repShift = 0,
@@ -1278,6 +1306,7 @@ class WorkoutRepository(private val db: AppDatabase) {
                 val old = oldByName[e.name] ?: return@map e
                 val stage = old.leverageStage?.takeIf { st -> e.stageGroup != null && st in validStages[e.stageGroup].orEmpty() }
                 e.withState(old.toState()).copy(
+                    strengthPlan = old.strengthPlan,
                     leverageStage = stage ?: e.leverageStage,
                     deloadSessions = old.deloadSessions, skipPlannedDeload = old.skipPlannedDeload,
                     plannedSets = old.plannedSets.coerceIn(maxOf(1, e.minSets - 1), e.maxSets),
@@ -1297,7 +1326,8 @@ class WorkoutRepository(private val db: AppDatabase) {
 
             // Ссылки истории на упражнения — по названию в новой программе
             val sessionDays = data.sessions.associate { it.id to (DefaultTemplate.renamedDays[it.dayName] ?: it.dayName) }
-            val dayIdByName = programDao.getDays().associate { it.name to it.id }
+            val dayIdByName = programDao.getDays().associate { it.name to it.id }.toMutableMap()
+            dayIdByName[DAY3_REPS]?.let { dayIdByName[DAY3_STRENGTH] = it }
             sessionDao.insertSessions(
                 data.sessions.map { ses ->
                     val dn = DefaultTemplate.renamedDays[ses.dayName] ?: ses.dayName

@@ -247,6 +247,8 @@ data class ExerciseEntity(
     val resetCount: Int = 0,
     val repShift: Int = 0,
     val lastBestScore: Int? = null,
+    /** Отдельная прогрессия 5–8. Счётчик плановой разгрузки и пауза общие. */
+    val strengthPlan: String? = null,
 ) {
     /** Прыжки на тумбу — прогрессия по высоте (Jumps). */
     val isJump: Boolean get() = name == JUMP_NAME
@@ -512,3 +514,35 @@ data class RunEntity(
     val durationMs: Long,
     val route: String,
 )
+
+const val DAY3_REPS = "День 3 · Многоповторка"
+const val DAY3_STRENGTH = "День 3 · Силовая"
+
+fun DayEntity.upcoming(history: List<SessionEntity>): DayEntity {
+    if (name != DAY3_REPS) return this
+    val last = history.filter { it.dayId == id && it.finishedAt != null && it.peakPhase == null }
+        .maxByOrNull { it.finishedAt ?: 0L }
+    return if (last?.dayName == DAY3_STRENGTH) this else copy(name = DAY3_STRENGTH)
+}
+
+val ExerciseEntity.day3Main: Boolean
+    get() = name == "Подтягивания" || name == "Отжимания на брусьях"
+
+fun ExerciseEntity.forDay(title: String): ExerciseEntity {
+    if (title != DAY3_STRENGTH || !day3Main || type != ExerciseType.HYPERTROPHY_PUMP) return this
+    val state = strengthPlan?.let {
+        ru.streetlift.tracker.data.backup.BackupJson.json.decodeFromString(PlanState.serializer(), it)
+    } ?: PlanState(weightKg, minSets, 5, mode = ExerciseMode.CALIBRATION)
+    return withState(state).copy(
+        type = ExerciseType.HEAVY_LEVER, minReps = 5, maxReps = 8, targetRirMin = 1, targetRirMax = 2,
+        mode = if (mode.paused) mode else state.mode,
+    )
+}
+
+fun ExerciseEntity.storeVariant(result: ExerciseEntity): ExerciseEntity {
+    if (!day3Main || type != ExerciseType.HYPERTROPHY_PUMP || result.type != ExerciseType.HEAVY_LEVER) return result
+    return copy(
+        strengthPlan = ru.streetlift.tracker.data.backup.BackupJson.json.encodeToString(PlanState.serializer(), result.toState()),
+        deloadSessions = result.deloadSessions, skipPlannedDeload = result.skipPlannedDeload,
+    )
+}

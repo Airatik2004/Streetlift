@@ -1,5 +1,6 @@
 package ru.streetlift.tracker.workout
 
+import ru.streetlift.tracker.data.db.forDay
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +83,7 @@ object ActiveWorkout {
             val all = ProgramOrder.order(dayPos, session.dayId?.let { repo.getExercisesForDay(it) } ?: emptyList(), priority) { it.id in sessionPeakIds }
                 // Через цикл: пистолетики / прыжки на тумбу
                 .filter { it.activeInSlot(session.effectiveAltSlot) }
+                .map { it.forDay(session.dayName) }
             // Подводка: у пиковых/фоновых свой план, часть упражнений пропускается
             val st = repo.getSettings()
             autoStartTimer = st.autoStartTimer

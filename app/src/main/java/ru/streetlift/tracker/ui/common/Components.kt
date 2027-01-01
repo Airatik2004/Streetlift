@@ -53,7 +53,7 @@ fun Tag(text: String, color: Color = MaterialTheme.colorScheme.primary) {
 /** Степпер «− значение +». Тап по значению — ручной ввод. */
 @Composable
 fun Stepper(
-    label: String,
+    label: String?,
     value: String,
     onMinus: () -> Unit,
     onPlus: () -> Unit,
@@ -61,7 +61,7 @@ fun Stepper(
     sub: String? = null,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (label != null) Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val minus = rememberRepeatClick(onStep = onMinus)
             FilledTonalIconButton(onClick = minus.onClick, interactionSource = minus.source) { Icon(Icons.Filled.Remove, contentDescription = "Меньше") }
@@ -93,8 +93,8 @@ fun WeightStepper(
     onValueClick: (() -> Unit)? = null,
 ) {
     Stepper(
-        label = "Вес (шаг ${ru.streetlift.tracker.domain.Fmt.step(scale.step).replace('.', ',')} кг)",
-        value = ru.streetlift.tracker.domain.Fmt.weightValue(weight),
+        label = null,
+        value = "${ru.streetlift.tracker.domain.Fmt.weightValue(weight)} кг",
         onMinus = { onChange(scale.down(weight)) },
         onPlus = { onChange(scale.up(weight)) },
         onValueClick = onValueClick,
